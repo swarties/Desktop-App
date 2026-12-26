@@ -14,6 +14,21 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> extraEnv;
 };
 
+// Supervised child options: no shell, direct posix_spawn; optionally duplicates one
+// parent file descriptor to a fixed child fd (e.g. XRAY_TUN_FD). The parent keeps its
+// copy and is responsible for reaping/killing the returned pid.
+struct ChildOptions {
+    std::string cwd;
+    std::vector<std::pair<std::string, std::string>> extraEnv;
+    int inheritedFd = -1;
+    int childFd = -1;
+};
+
+bool spawnChild(const std::string &exePath,
+                const std::vector<std::string> &args,
+                const ChildOptions &opts,
+                pid_t *outChildPid);
+
 // Fork+exec a daemon detached from the helper. The child calls setsid(), optionally
 // chdir()s, optionally drops privileges to runAsUser via getpwnam+initgroups+setgid+setuid,
 // applies extraEnv (child-only — does not leak into the helper), redirects stdin to

@@ -20,6 +20,9 @@ QString Protocol::toShortString() const
     else if (value_ == WIREGUARD) {
         return "wireguard";
     }
+    else if (value_ == XRAY) {
+        return "xray";
+    }
     else {
         WS_ASSERT(false);
         return "unknown";
@@ -45,6 +48,9 @@ QString Protocol::toLongString() const
     }
     else if (value_ == WIREGUARD)  {
         return "WireGuard";
+    }
+    else if (value_ == XRAY)  {
+        return "Xray";
     }
     else
     {
@@ -74,6 +80,11 @@ bool Protocol::isWireGuardProtocol() const
     return value_ == WIREGUARD;
 }
 
+bool Protocol::isXrayProtocol() const
+{
+    return value_ == XRAY;
+}
+
 bool Protocol::isValid() const
 {
     return value_ != UNINITIALIZED;
@@ -98,6 +109,10 @@ Protocol Protocol::fromString(const QString &strProtocol)
     }
     else if (strProtocol.compare("IKEv2", Qt::CaseInsensitive) == 0) {
         return IKEV2;
+    }
+    else if (strProtocol.compare("Xray", Qt::CaseInsensitive) == 0 ||
+             strProtocol.compare("xray", Qt::CaseInsensitive) == 0) {
+        return XRAY;
     }
     else
     {

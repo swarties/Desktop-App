@@ -4,6 +4,7 @@
 #include "parseovpnconfigline.h"
 #include "ovpncustomconfig.h"
 #include "wireguardcustomconfig.h"
+#include "xraycustomconfig.h"
 
 namespace customconfigs {
 
@@ -78,6 +79,16 @@ QSharedPointer<const ICustomConfig> CustomConfigs::makeCustomConfigFromFile(cons
     else if (fileSuffix.compare("conf", Qt::CaseInsensitive) == 0)
     {
         return QSharedPointer<const ICustomConfig>(WireguardCustomConfig::makeFromFile(filepath));
+    }
+    else if (fileSuffix.compare("json", Qt::CaseInsensitive) == 0 ||
+             fileSuffix.compare("uri", Qt::CaseInsensitive) == 0 ||
+             fileSuffix.compare("txt", Qt::CaseInsensitive) == 0 ||
+             fileSuffix.compare("vless", Qt::CaseInsensitive) == 0 ||
+             fileSuffix.compare("vmess", Qt::CaseInsensitive) == 0 ||
+             fileSuffix.compare("trojan", Qt::CaseInsensitive) == 0 ||
+             fileSuffix.compare("ss", Qt::CaseInsensitive) == 0)
+    {
+        return QSharedPointer<const ICustomConfig>(XrayCustomConfig::makeFromFile(filepath));
     }
 
     return NULL;

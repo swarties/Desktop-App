@@ -37,4 +37,17 @@ if(IS_BUILD_TESTS)
     )
     set_target_properties(wireguardcustomconfig.test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
     ws_add_test(wireguardcustomconfig)
+
+    add_executable(xraycustomconfig.test
+        xraycustomconfig.test.cpp
+        xraycustomconfig.test.h
+    )
+    target_link_libraries(xraycustomconfig.test PRIVATE
+        Qt6::Test engine client-common spdlog::spdlog ${OS_SPECIFIC_LIBRARIES})
+    target_include_directories(xraycustomconfig.test PRIVATE
+        ${PROJECT_DIRECTORY}/engine
+        ${PROJECT_DIRECTORY}/client-common
+    )
+    set_target_properties(xraycustomconfig.test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    ws_add_test(xraycustomconfig)
 endif(IS_BUILD_TESTS)

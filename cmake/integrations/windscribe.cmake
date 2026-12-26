@@ -61,6 +61,10 @@ set(WS_COPYRIGHT "Copyright (C) 2026 Windscribe Limited")
 
 # Which helper binaries to bundle.
 set(WS_BUNDLED_HELPER_NAMES openvpn ctrld wstunnel amneziawg)
+if(UNIX AND NOT APPLE)
+    # Xray is currently bundled only by the Linux packages.
+    list(APPEND WS_BUNDLED_HELPER_NAMES xray)
+endif()
 
 # Shared libraries to bundle.
 set(WS_SHARED_LIB_NAMES wsnet openssl)

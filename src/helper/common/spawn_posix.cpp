@@ -381,6 +381,102 @@ bool spawnViaForkExec(const std::string &exePath,
 
 } // namespace
 
+bool spawnChild(const std::string &exePath,
+                const std::vector<std::string> &args,
+                const ChildOptions &opts,
+                pid_t *outChildPid)
+{
+    if (outChildPid) {
+        *outChildPid = 0;
+    }
+    std::vector<std::string> envStorage = buildEnvStorage(opts.extraEnv);
+    std::vector<const char *> envp;
+    envp.reserve(envStorage.size() + 1);
+    for (const auto &entry : envStorage) {
+        envp.push_back(entry.c_str());
+    }
+    envp.push_back(nullptr);
+
+    std::vector<const char *> argv;
+    argv.reserve(args.size() + 2);
+    argv.push_back(exePath.c_str());
+    for (const auto &arg : args) {
+        argv.push_back(arg.c_str());
+    }
+    argv.push_back(nullptr);
+
+    posix_spawnattr_t attr;
+    int rc = posix_spawnattr_init(&attr);
+    if (rc != 0) {
+        spdlog::error("spawnChild: posix_spawnattr_init failed: {}", IO::strerror(rc));
+        return false;
+    }
+    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+#if defined(POSIX_SPAWN_SETSID)
+    flags |= POSIX_SPAWN_SETSID;
+#endif
+    rc = posix_spawnattr_setflags(&attr, flags);
+    if (rc != 0) {
+        spdlog::error("spawnChild: posix_spawnattr_setflags failed: {}", IO::strerror(rc));
+        posix_spawnattr_destroy(&attr);
+        return false;
+    }
+    sigset_t sigdef;
+    sigemptyset(&sigdef);
+    sigaddset(&sigdef, SIGCHLD);
+    posix_spawnattr_setsigdefault(&attr, &sigdef);
+    sigset_t sigmask;
+    sigemptyset(&sigmask);
+    posix_spawnattr_setsigmask(&attr, &sigmask);
+
+    posix_spawn_file_actions_t fa;
+    rc = posix_spawn_file_actions_init(&fa);
+    if (rc != 0) {
+        spdlog::error("spawnChild: posix_spawn_file_actions_init failed: {}", IO::strerror(rc));
+        posix_spawnattr_destroy(&attr);
+        return false;
+    }
+    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    if (opts.inheritedFd >= 0 && opts.childFd >= 0) {
+        if (opts.inheritedFd == opts.childFd) {
+            // A dup2(fd, fd) is a no-op and preserves FD_CLOEXEC; bounce through a high
+            // temporarily inherited fd so the child's target descriptor is exec-visible.
+            const int tempFd = opts.childFd + 16;
+            posix_spawn_file_actions_adddup2(&fa, opts.inheritedFd, tempFd);
+            posix_spawn_file_actions_adddup2(&fa, tempFd, opts.childFd);
+        } else {
+            posix_spawn_file_actions_adddup2(&fa, opts.inheritedFd, opts.childFd);
+        }
+    }
+#if defined(__linux__)
+    if (opts.childFd >= 0) {
+        posix_spawn_file_actions_addclosefrom_np(&fa, opts.childFd + 1);
+    } else {
+        posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+    }
+#endif
+    if (!opts.cwd.empty()) {
+        posix_spawn_file_actions_addchdir_np(&fa, opts.cwd.c_str());
+    }
+
+    pid_t pid = 0;
+    rc = posix_spawn(&pid, exePath.c_str(), &fa, &attr,
+                     const_cast<char *const *>(argv.data()),
+                     const_cast<char *const *>(envp.data()));
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
+    if (rc != 0) {
+        spdlog::error("spawnChild: posix_spawn failed: {}", IO::strerror(rc));
+        return false;
+    }
+    if (outChildPid) {
+        *outChildPid = pid;
+    }
+    return true;
+}
+
 bool spawnDetached(const std::string &exePath,
                    const std::vector<std::string> &args,
                    const Options &opts,

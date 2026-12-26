@@ -94,6 +94,19 @@ def get_build_environment():
     return buildenv
 
 
+def ensure_linux_xray():
+    """Fetch the pinned Xray helper on Linux so CMake can bundle it."""
+    if CURRENT_OS != "linux":
+        return
+    if os.getenv("WINDSCRIBE_XRAY_BINARY"):
+        msg.Info("Using WINDSCRIBE_XRAY_BINARY for the Xray helper.")
+        return
+    msg.Info("Ensuring bundled Xray 26.11.9...")
+    script = os.path.join(pathhelper.ROOT_DIR, "tools", "deps", "install_xray.py")
+    product = iutl.ParseProductArg()
+    iutl.RunCommand([sys.executable, script, f"--product={product}"])
+
+
 def run_cmake_configure(build_dir):
     """Run CMake configure step."""
     msg.Info("Configuring CMake...")
@@ -149,6 +162,9 @@ def build_all():
     # Clean if requested
     if arghelper.clean():
         clean_build_dirs()
+
+    # Fetch the pinned Xray helper so CMake bundles it into the Linux packages.
+    ensure_linux_xray()
 
     # Configure CMake
     run_cmake_configure(build_dir)

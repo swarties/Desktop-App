@@ -20,6 +20,14 @@ public:
     static LocationID createBestLocationId(int id);
     static LocationID createStaticIpsLocationId(const QString &city, const QString &ip);
     static LocationID createCustomConfigLocationId(const QString &filename);
+    static LocationID createMultiHopLocationId();
+    static LocationID createNoneLocationId();
+    static constexpr int customConfigsLocationIdNum() { return -2147483647; }
+    static int customConfigCityIdNum(const QString &filename)
+    {
+        const size_t hash = qHash(filename, 0x9e3779e9u);
+        return -2 - static_cast<int>(hash % 2147483645u);
+    }
 
     LocationID& operator=(LocationID rhs)
     {
@@ -45,6 +53,8 @@ public:
     inline bool isBestLocation() const { return type_ == BEST_LOCATION; }
     inline bool isCustomConfigsLocation() const { return type_ == CUSTOM_CONFIGS_LOCATION; }
     inline bool isStaticIpsLocation() const { WS_ASSERT(type_ != INVALID_LOCATION); return type_ == STATIC_IPS_LOCATION; }
+    inline bool isMultiHopLocation() const { WS_ASSERT(type_ != INVALID_LOCATION); return type_ == MULTIHOP_LOCATION; }
+    inline bool isNoneLocation() const { WS_ASSERT(type_ != INVALID_LOCATION); return type_ == NONE_LOCATION; }
     bool isTopLevelLocation() const;
 
     LocationID bestLocationToApiLocation() const;
@@ -82,6 +92,8 @@ private:
     static constexpr int BEST_LOCATION = 2;
     static constexpr int CUSTOM_CONFIGS_LOCATION = 3;
     static constexpr int STATIC_IPS_LOCATION = 4;
+    static constexpr int MULTIHOP_LOCATION = 5;
+    static constexpr int NONE_LOCATION = 6;
 
     LocationID(unsigned char type, int id, const QString &city) : type_(type), id_(id), city_(city) {}
 

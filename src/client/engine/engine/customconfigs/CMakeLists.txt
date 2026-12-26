@@ -14,6 +14,8 @@ target_sources(engine PRIVATE
     parseovpnconfigline.h
     wireguardcustomconfig.cpp
     wireguardcustomconfig.h
+    xraycustomconfig.cpp
+    xraycustomconfig.h
 )
 
 if(IS_BUILD_TESTS)

@@ -3,6 +3,7 @@
 #include "locationsmodel.test.h"
 #include "types/locationid.h"
 #include "locations/locationsmodel_roles.h"
+#include "locations/locationsmodel_manager.h"
 
 void TestLocationsModel::initTestCase()
 {
@@ -434,6 +435,13 @@ bool TestLocationsModel::isLocationsModelEqualTo(const LocationID &bestLocation,
             }
             handledCount++;
         }
+        else if (lid.isMultiHopLocation())
+        {
+            if (miCountry.data(gui_locations::kName).toString() != QStringLiteral("Multi-hop")) {
+                return false;
+            }
+            handledCount++;
+        }
         else
         {
             for (int l = 0; l < locations.size(); ++l)
@@ -608,6 +616,20 @@ void TestLocationsModel::testManagerFindStaticIpLocation()
     QVERIFY(!manager.findStaticIpLocation("Lima").isValid());
     QVERIFY(!manager.findStaticIpLocation("toronto").isValid());
     QVERIFY(!manager.findStaticIpLocation(QString()).isValid());
+}
+
+void TestLocationsModel::testManagerFindCustomConfigLocation()
+{
+    gui_locations::LocationsModelManager manager;
+    manager.updateLocations(bestLocation_, testOriginal_);
+    manager.updateCustomConfigLocation(customConfigLocation_);
+
+    const LocationID custom = LocationID::createCustomConfigLocationId("ba11.nordvpn.com.udp1194.ovpn");
+    QCOMPARE(manager.findLocationByFilter("ba11.nordvpn.com.udp1194"), custom);
+    QCOMPARE(manager.findLocationByFilter("BA11.NORDVPN.COM.UDP1194"), custom);
+    QCOMPARE(manager.findLocationByFilter("ngs.ru"), custom);
+    QCOMPARE(manager.findLocationByFilter("ba11.nordvpn.com.udp1194.ovpn"), custom);
+    QVERIFY(!manager.findLocationByFilter("does-not-exist").isValid());
 }
 
 // Removing a favourite drops its pin, and whatever shows the pin only hears of it through this report.

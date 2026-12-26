@@ -10,4 +10,5 @@ namespace TunnelInterfaceNames
 {
 inline constexpr const char *kWireGuard = "utun420";
 inline constexpr const char *kOpenVpn = "tun420";
+inline constexpr const char *kXray = "xray0";
 }

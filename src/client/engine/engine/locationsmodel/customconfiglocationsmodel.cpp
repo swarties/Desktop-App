@@ -1,11 +1,18 @@
 #include "customconfiglocationsmodel.h"
 
+#include <QDateTime>
 #include <QFile>
+#include <QSet>
+#include <QTcpSocket>
 #include <QTextStream>
+#include <QTimer>
 
 #include "customconfiglocationinfo.h"
+#include "engine/connectstatecontroller/iconnectstatecontroller.h"
+#include "engine/networkdetectionmanager/inetworkdetectionmanager.h"
 #include "engine/customconfigs/ovpncustomconfig.h"
 #include "engine/customconfigs/wireguardcustomconfig.h"
+#include "engine/customconfigs/xraycustomconfig.h"
 #include "utils/log/categories.h"
 #include "utils/networkingvalidation.h"
 #include "utils/ws_assert.h"
@@ -14,10 +21,53 @@ namespace locationsmodel {
 
 using namespace wsnet;
 
-CustomConfigLocationsModel::CustomConfigLocationsModel(QObject *parent, IConnectStateController *stateController, INetworkDetectionManager *networkDetectionManager) : QObject(parent),
-    pingManager_(this, stateController, networkDetectionManager, "pingStorageCustomConfigs")
+namespace {
+
+constexpr int kTcpPingTimeoutMs = 2500;
+
+uint configEndpointPort(const customconfigs::ICustomConfig *config)
 {
-    connect(&pingManager_, &PingManager::pingInfoChanged, this, &CustomConfigLocationsModel::onPingInfoChanged);
+    switch (config->type()) {
+    case CUSTOM_CONFIG_OPENVPN: {
+        const auto *ovpn = static_cast<const customconfigs::OvpnCustomConfig *>(config);
+        uint port = ovpn->globalPort();
+        if (port == 0 && !ovpn->remotes().isEmpty()) {
+            port = ovpn->remotes().first().port;
+        }
+        return port;
+    }
+    case CUSTOM_CONFIG_WIREGUARD:
+        return static_cast<const customconfigs::WireguardCustomConfig *>(config)->getEndpointPort();
+    case CUSTOM_CONFIG_XRAY:
+        return static_cast<const customconfigs::XrayCustomConfig *>(config)->getEndpointPort();
+    default:
+        return 0;
+    }
+}
+
+} // namespace
+
+CustomConfigLocationsModel::CustomConfigLocationsModel(QObject *parent, IConnectStateController *stateController, INetworkDetectionManager *networkDetectionManager) :
+    QObject(parent),
+    connectStateController_(stateController),
+    networkDetectionManager_(networkDetectionManager)
+{
+    if (connectStateController_) {
+        connect(connectStateController_, &IConnectStateController::stateChanged, this,
+                [this](CONNECT_STATE state, DISCONNECT_REASON, ConnectError, const QString &, const LocationID &) {
+            if (state == CONNECT_STATE_DISCONNECTED) {
+                probeAllEndpoints();
+            }
+        });
+    }
+    if (networkDetectionManager_) {
+        connect(networkDetectionManager_, &INetworkDetectionManager::onlineStateChanged, this,
+                [this](bool isOnline) {
+            if (isOnline) {
+                probeAllEndpoints();
+            }
+        });
+    }
 }
 
 void CustomConfigLocationsModel::setCustomConfigs(const QVector<QSharedPointer<const customconfigs::ICustomConfig> > &customConfigs)
@@ -26,6 +76,8 @@ void CustomConfigLocationsModel::setCustomConfigs(const QVector<QSharedPointer<c
     // todo: check if configs actually changed
     // todo: dns-resolver cache
 
+    cancelTcpProbes();
+
     QStringList hostnamesForResolve;
     // fill pingInfos_ array
     pingInfos_.clear();
@@ -33,6 +85,7 @@ void CustomConfigLocationsModel::setCustomConfigs(const QVector<QSharedPointer<c
     {
         CustomConfigWithPingInfo cc;
         cc.customConfig = config;
+        cc.port = configEndpointPort(config.get());
 
         // fill remotes
         const QStringList hostnames = config->hostnames();
@@ -54,7 +107,7 @@ void CustomConfigLocationsModel::setCustomConfigs(const QVector<QSharedPointer<c
 
             if (!ri.isHostname)
             {
-                ri.ipOrHostname.pingTime = pingManager_.getPing(hostname);
+                ri.ipOrHostname.pingTime = PingTime::NO_PING_INFO;
             }
             else
             {
@@ -79,7 +132,7 @@ void CustomConfigLocationsModel::setCustomConfigs(const QVector<QSharedPointer<c
 
     if (hostnamesForResolve.isEmpty())
     {
-        startPingAndWhitelistIps();
+        startTcpPingAndWhitelistIps();
     }
     else
     {
@@ -93,10 +146,15 @@ void CustomConfigLocationsModel::setCustomConfigs(const QVector<QSharedPointer<c
     }
 }
 
+void CustomConfigLocationsModel::resendLocations()
+{
+    generateLocationsUpdated();
+}
+
 void CustomConfigLocationsModel::clear()
 {
+    cancelTcpProbes();
     pingInfos_.clear();
-    pingManager_.clearIps();
     QSharedPointer<types::Location> empty(new types::Location());
     emit locationsUpdated(empty);
 }
@@ -115,17 +173,6 @@ QSharedPointer<BaseLocationInfo> CustomConfigLocationsModel::getMutableLocationI
     }
 
     return NULL;
-}
-
-void CustomConfigLocationsModel::onPingInfoChanged(const QString &ip, int timems)
-{
-    for (auto it = pingInfos_.begin(); it != pingInfos_.end(); ++it)
-    {
-        if (it->setPingTime(ip, timems))
-        {
-            emit locationPingTimeChanged(LocationID::createCustomConfigLocationId(it->customConfig->filename()), it->getPing());
-        }
-    }
 }
 
 void CustomConfigLocationsModel::onDnsRequestFinished(const QString &hostname, std::shared_ptr<wsnet::WSNetDnsRequestResult> result)
@@ -168,17 +215,15 @@ void CustomConfigLocationsModel::onDnsRequestFinished(const QString &hostname, s
                 {
                     IpItem ipItem;
                     ipItem.ip = ip;
-                    ipItem.pingTime = pingManager_.getPing(ipItem.ip);
+                    ipItem.pingTime = PingTime::NO_PING_INFO;
                     remoteIt->ips << ipItem;
-
-                    emit locationPingTimeChanged(LocationID::createCustomConfigLocationId(it->customConfig->filename()), it->getPing());
                 }
             }
         }
     }
     if (isAllResolved())
     {
-        startPingAndWhitelistIps();
+        startTcpPingAndWhitelistIps();
     }
 }
 
@@ -197,32 +242,157 @@ bool CustomConfigLocationsModel::isAllResolved() const
     return true;
 }
 
-void CustomConfigLocationsModel::startPingAndWhitelistIps()
+void CustomConfigLocationsModel::startTcpPingAndWhitelistIps()
 {
-    QVector<PingIpInfo> allIps;
     QStringList strListIps;
-
-    for (auto it = pingInfos_.begin(); it != pingInfos_.end(); ++it)
-    {
-        for (auto remoteIt = it->remotes.begin(); remoteIt != it->remotes.end(); ++remoteIt)
-        {
-            if (remoteIt->isHostname)
-            {
-                for (auto ipIt = remoteIt->ips.begin(); ipIt != remoteIt->ips.end(); ++ipIt)
-                {
-                    strListIps << ipIt->ip;
-                    allIps << PingIpInfo { ipIt->ip, QString(), it->customConfig->name(), it->customConfig->nick(), wsnet::PingType::kIcmp };
+    for (const CustomConfigWithPingInfo &config : pingInfos_) {
+        for (const RemoteItem &remote : config.remotes) {
+            if (remote.isHostname) {
+                for (const IpItem &ipItem : remote.ips) {
+                    strListIps << ipItem.ip;
                 }
-            }
-            else
-            {
-                strListIps << remoteIt->ipOrHostname.ip;
-                allIps << PingIpInfo { remoteIt->ipOrHostname.ip, QString(), it->customConfig->name(), it->customConfig->nick(), wsnet::PingType::kIcmp };
+            } else if (!remote.ipOrHostname.ip.isEmpty()) {
+                strListIps << remote.ipOrHostname.ip;
             }
         }
     }
     emit whitelistIpsChanged(strListIps);
-    pingManager_.updateIps(allIps);
+    probeAllEndpoints();
+}
+
+void CustomConfigLocationsModel::probeAllEndpoints()
+{
+    if (connectStateController_ && connectStateController_->currentState() != CONNECT_STATE_DISCONNECTED) {
+        return;
+    }
+    if (networkDetectionManager_ && !networkDetectionManager_->isOnline()) {
+        return;
+    }
+
+    QSet<QString> started;
+    for (const CustomConfigWithPingInfo &config : pingInfos_) {
+        if (!config.customConfig || !config.customConfig->isCorrect() || config.port == 0 || config.port > 65535) {
+            continue;
+        }
+        const auto probeIp = [&](const QString &ip) {
+            if (ip.isEmpty()) {
+                return;
+            }
+            const QString key = ip + QLatin1Char(':') + QString::number(config.port);
+            if (started.contains(key)) {
+                return;
+            }
+            started.insert(key);
+            startTcpProbe(ip, config.port);
+        };
+        for (const RemoteItem &remote : config.remotes) {
+            if (remote.isHostname) {
+                if (remote.isResolved) {
+                    for (const IpItem &ipItem : remote.ips) {
+                        probeIp(ipItem.ip);
+                    }
+                }
+            } else {
+                probeIp(remote.ipOrHostname.ip);
+            }
+        }
+    }
+}
+
+void CustomConfigLocationsModel::startTcpProbe(const QString &ip, uint port)
+{
+    if (ip.isEmpty() || port == 0 || port > 65535) {
+        return;
+    }
+    const QString key = ip + QLatin1Char(':') + QString::number(port);
+    if (activeTcpProbes_.contains(key)) {
+        return;
+    }
+
+    auto *socket = new QTcpSocket(this);
+    activeTcpProbes_.insert(key, socket);
+    socket->setProperty("probeStartMs", QDateTime::currentMSecsSinceEpoch());
+
+    connect(socket, &QTcpSocket::connected, this, [this, socket, key, ip, port]() {
+        const qint64 started = socket->property("probeStartMs").toLongLong();
+        const int elapsed = qMax(1, static_cast<int>(QDateTime::currentMSecsSinceEpoch() - started));
+        finishTcpProbe(socket, key, ip, port, true, elapsed);
+    });
+    connect(socket, &QTcpSocket::errorOccurred, this,
+            [this, socket, key, ip, port](QAbstractSocket::SocketError) {
+        finishTcpProbe(socket, key, ip, port, false, 0);
+    });
+
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [this, socket, key, ip, port]() {
+        finishTcpProbe(socket, key, ip, port, false, 0);
+    });
+    timer->start(kTcpPingTimeoutMs);
+
+    socket->connectToHost(ip, static_cast<quint16>(port));
+}
+
+void CustomConfigLocationsModel::finishTcpProbe(QTcpSocket *socket, const QString &key, const QString &ip, uint port,
+                                                bool success, int elapsedMs)
+{
+    if (activeTcpProbes_.value(key) != socket) {
+        return;
+    }
+    activeTcpProbes_.remove(key);
+    socket->disconnect(this);
+    for (QTimer *timer : socket->findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+        timer->stop();
+    }
+    socket->abort();
+    socket->deleteLater();
+    setTcpPingResult(ip, port, success ? PingTime(elapsedMs) : PingTime(PingTime::PING_FAILED));
+}
+
+void CustomConfigLocationsModel::setTcpPingResult(const QString &ip, uint port, PingTime pingTime)
+{
+    for (CustomConfigWithPingInfo &config : pingInfos_) {
+        if (config.port != port) {
+            continue;
+        }
+        bool changed = false;
+        for (RemoteItem &remote : config.remotes) {
+            if (!remote.isHostname) {
+                if (remote.ipOrHostname.ip == ip) {
+                    remote.ipOrHostname.pingTime = pingTime;
+                    changed = true;
+                }
+            } else {
+                for (IpItem &ipItem : remote.ips) {
+                    if (ipItem.ip == ip) {
+                        ipItem.pingTime = pingTime;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (changed) {
+            const PingTime result = config.getPing();
+            qCDebug(LOG_BASIC) << "Custom config latency" << config.customConfig->filename()
+                               << "port" << config.port << "result" << result.toInt();
+            emit locationPingTimeChanged(
+                LocationID::createCustomConfigLocationId(config.customConfig->filename()), result);
+        }
+    }
+}
+
+void CustomConfigLocationsModel::cancelTcpProbes()
+{
+    const auto sockets = activeTcpProbes_;
+    activeTcpProbes_.clear();
+    for (QTcpSocket *socket : sockets) {
+        if (!socket) {
+            continue;
+        }
+        socket->disconnect(this);
+        socket->abort();
+        socket->deleteLater();
+    }
 }
 
 void CustomConfigLocationsModel::generateLocationsUpdated()
@@ -230,6 +400,7 @@ void CustomConfigLocationsModel::generateLocationsUpdated()
     QSharedPointer<types::Location> item(new types::Location());
 
     item->id = LocationID::createTopCustomConfigsLocationId();
+    item->idNum = LocationID::customConfigsLocationIdNum();
     item->name = QObject::tr("Custom configs");
     item->countryCode = "noflag";
     item->isPremiumOnly = false;
@@ -240,6 +411,7 @@ void CustomConfigLocationsModel::generateLocationsUpdated()
         {
             types::City city;
             city.id = LocationID::createCustomConfigLocationId(config.customConfig->filename());
+            city.idNum = LocationID::customConfigCityIdNum(config.customConfig->filename());
             city.city = config.customConfig->name();
             city.nick = config.customConfig->nick();
             city.pingTimeMs = config.getPing();
@@ -250,14 +422,13 @@ void CustomConfigLocationsModel::generateLocationsUpdated()
             if (config.customConfig->type() == CUSTOM_CONFIG_OPENVPN) {
                 const auto *ovpn = static_cast<const customconfigs::OvpnCustomConfig *>(config.customConfig.get());
                 city.customConfigProtocol = (ovpn->globalProtocol() == "tcp") ? types::Protocol::OPENVPN_TCP : types::Protocol::OPENVPN_UDP;
-                city.customConfigPort = ovpn->globalPort();
-                if (city.customConfigPort == 0 && !ovpn->remotes().isEmpty()) {
-                    city.customConfigPort = ovpn->remotes().first().port;
-                }
+                city.customConfigPort = config.port;
+            } else if (config.customConfig->type() == CUSTOM_CONFIG_XRAY) {
+                city.customConfigProtocol = types::Protocol::XRAY;
+                city.customConfigPort = config.port;
             } else {
-                const auto *wg = static_cast<const customconfigs::WireguardCustomConfig *>(config.customConfig.get());
                 city.customConfigProtocol = types::Protocol::WIREGUARD;
-                city.customConfigPort = wg->getEndpointPort();
+                city.customConfigPort = config.port;
             }
             city.customConfigIsCorrect = config.customConfig->isCorrect();
             city.customConfigErrorMessage = config.customConfig->getErrorForIncorrect();
@@ -302,31 +473,5 @@ PingTime CustomConfigLocationsModel::CustomConfigWithPingInfo::getPing() const
     return PingTime::PING_FAILED;
 }
 
-bool CustomConfigLocationsModel::CustomConfigWithPingInfo::setPingTime(const QString &ip, PingTime pingTime)
-{
-    for (auto it = remotes.begin(); it != remotes.end(); ++it)
-    {
-        if (!it->isHostname)
-        {
-            if (it->ipOrHostname.ip == ip)
-            {
-                it->ipOrHostname.pingTime = pingTime;
-                return true;
-            }
-        }
-        else
-        {
-            for (auto ipIt = it->ips.begin(); ipIt != it->ips.end(); ++ipIt)
-            {
-                if (ipIt->ip == ip)
-                {
-                    ipIt->pingTime = pingTime;
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
 
 } //namespace locationsmodel

@@ -102,6 +102,58 @@ function(ws_resolve_bundled_helpers)
     set(_SRC_wstunnel_WIN     "${WS_WSTUNNEL_WIN_EXE}")
     set(_SRC_wstunnel_POSIX    "${_vcpkg_tools}/wstunnel/wstunnel")
     set(_SRC_amneziawg_POSIX   "${_vcpkg_tools}/amneziawg/amneziawg-go")
+    set(_SRC_xray_POSIX       "")
+
+    if("xray" IN_LIST WS_BUNDLED_HELPER_NAMES)
+        set(_xray_candidates
+            "${WINDSCRIBE_BUILD_LIBS_PATH}/xray/xray"
+            "${CMAKE_BINARY_DIR}/xray/xray"
+            "${_vcpkg_tools}/xray/xray"
+        )
+        if(DEFINED WINDSCRIBE_XRAY_BINARY AND NOT "${WINDSCRIBE_XRAY_BINARY}" STREQUAL "")
+            list(PREPEND _xray_candidates "${WINDSCRIBE_XRAY_BINARY}")
+        endif()
+        if(DEFINED ENV{WINDSCRIBE_XRAY_BINARY} AND NOT "$ENV{WINDSCRIBE_XRAY_BINARY}" STREQUAL "")
+            list(PREPEND _xray_candidates "$ENV{WINDSCRIBE_XRAY_BINARY}")
+        endif()
+        foreach(_candidate IN LISTS _xray_candidates)
+            if(EXISTS "${_candidate}" AND NOT IS_DIRECTORY "${_candidate}")
+                set(_xray_binary "${_candidate}")
+                break()
+            endif()
+        endforeach()
+        if(NOT _xray_binary)
+            find_program(_xray_binary NAMES xray)
+        endif()
+        if(NOT _xray_binary)
+            message(FATAL_ERROR
+                "Xray 26.11.9 is required for the Linux helper bundle but was not found. "
+                "Run `python3 tools/deps/install_xray.py` or set WINDSCRIBE_XRAY_BINARY to a 26.11.9 binary.")
+        endif()
+
+        execute_process(
+            COMMAND "${_xray_binary}" version
+            OUTPUT_VARIABLE _xray_version_output
+            ERROR_VARIABLE _xray_version_error
+            RESULT_VARIABLE _xray_version_result
+        )
+        if(NOT _xray_version_result EQUAL 0)
+            message(FATAL_ERROR "Failed to run '${_xray_binary} version': ${_xray_version_error}")
+        endif()
+        if(_xray_version_output MATCHES "Xray ([0-9]+\\.[0-9]+\\.[0-9]+)")
+            set(_xray_version "${CMAKE_MATCH_1}")
+        else()
+            message(FATAL_ERROR "Could not determine Xray version from '${_xray_binary} version': ${_xray_version_output}")
+        endif()
+        if(NOT _xray_version STREQUAL "26.11.9")
+            message(FATAL_ERROR
+                "Xray 26.11.9 is required, but '${_xray_binary}' reported ${_xray_version}. "
+                "Run `python3 tools/deps/install_xray.py --force` or set WINDSCRIBE_XRAY_BINARY to a 26.11.9 binary.")
+        endif()
+
+        set(_SRC_xray_POSIX "${_xray_binary}")
+        message(STATUS "Bundled Xray helper: ${_xray_binary} (${_xray_version})")
+    endif()
 
     # amneziawg on Windows bundles raw DLLs instead of a single prefixed binary.
     set(_SRC_amneziawg_WIN_DLLS

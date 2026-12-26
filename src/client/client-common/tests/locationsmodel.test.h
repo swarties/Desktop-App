@@ -33,6 +33,7 @@ private slots:
     void testManagerPinIp();
     void testManagerUnpinIp();
     void testManagerFindStaticIpLocation();
+    void testManagerFindCustomConfigLocation();
     void testUnfavouriteReportsPinChange();
     void testCityNameForDatacenter();
     void testStaticIpNameForServer();

@@ -17,4 +17,5 @@ private slots:
     void testWireGuardIpLiteralResolve();
     void testWireGuardV6LiteralEndpointSkipped();
     void testHostnameMultiIpRotation();
+    void testXrayIpLiteralResolveAndConfigReplacement();
 };

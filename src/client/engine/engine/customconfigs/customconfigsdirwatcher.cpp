@@ -54,7 +54,8 @@ void CustomConfigsDirWatcher::checkFiles(bool bWithEmitSignal, bool bFileChanged
 
     QDir dir(path_);
     QStringList filters;
-    filters << "*.ovpn" << "*.conf";
+    filters << "*.ovpn" << "*.conf" << "*.json" << "*.uri" << "*.txt"
+            << "*.vless" << "*.vmess" << "*.trojan" << "*.ss";
     dir.setNameFilters(filters);
     QStringList fileList = dir.entryList(QDir::Files);
 

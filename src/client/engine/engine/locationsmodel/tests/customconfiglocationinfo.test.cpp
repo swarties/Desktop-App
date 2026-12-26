@@ -9,6 +9,7 @@
 
 using customconfig_fixtures::makeOvpnCustomConfigLocationInfo;
 using customconfig_fixtures::makeWireGuardCustomConfigLocationInfo;
+using customconfig_fixtures::makeXrayCustomConfigLocationInfo;
 
 namespace {
 
@@ -179,6 +180,23 @@ void TestCustomConfigLocationInfo::testHostnameMultiIpRotation()
     // Past the last resolved ip a single remote wraps back to its first ip.
     info->selectNextNode();
     QCOMPARE(info->getSelectedIp(), QString("10.0.0.1"));
+}
+
+void TestCustomConfigLocationInfo::testXrayIpLiteralResolveAndConfigReplacement()
+{
+    auto info = makeXrayCustomConfigLocationInfo();
+    QVERIFY(info);
+    QSignalSpy resolvedSpy(info.data(), &locationsmodel::CustomConfigLocationInfo::hostnamesResolved);
+    info->resolveHostnames();
+    QCOMPARE(resolvedSpy.count(), 1);
+    QVERIFY(info->isExistSelectedNode());
+    QCOMPARE(info->getSelectedIp(), QString("1.2.3.4"));
+    QCOMPARE(info->getSelectedPort(), 443u);
+    QCOMPARE(info->getSelectedProtocol(), QString("Xray"));
+    const QString json = info->getXrayConfigForSelectedEndpoint();
+    QVERIFY(json.contains("\"address\":\"1.2.3.4\""));
+    QVERIFY(json.contains("\"protocol\":\"vless\""));
+    QVERIFY(json.contains("\"serverName\":\"edge.example.com\""));
 }
 
 QTEST_MAIN(TestCustomConfigLocationInfo)

@@ -17,7 +17,7 @@ CustomTextEditWidget::CustomTextEditWidget(QWidget *parent) : QPlainTextEdit (pa
     , pressed_(false)
 {
     menu_ = new CustomMenuWidget();
-    menu_->setColorScheme(false);
+    menu_->setColorScheme(true);
     menu_->initContextMenu();
     connect(menu_, &CustomMenuWidget::triggered, this, &CustomTextEditWidget::onMenuTriggered);
 

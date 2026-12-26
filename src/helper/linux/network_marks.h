@@ -17,4 +17,8 @@ constexpr uint32_t kInitialRoutingTableId = 51820;
 // fwmark OpenVPN applies to its own packets (--mark); matched by the kill-switch firewall.
 constexpr uint32_t kOpenVpnFwMark = 20310;
 
+// fwmark written into the Xray outbound streamSettings.sockopt.mark by the helper and matched by
+// the kill-switch firewall / per-hop policy rules.
+constexpr uint32_t kXrayFwMark = 20320;
+
 } // namespace marks

@@ -37,6 +37,7 @@ public:
     QString getFilename() const;
     CUSTOM_CONFIG_TYPE configType() const { return config_->type(); }
     QSharedPointer<WireGuardConfig> getWireguardCustomConfig(const QString &endpointIp) const;
+    QString getXrayConfigForSelectedEndpoint() const;
     bool isAllowFirewallAfterConnection() const;
     void selectNextNode();
 
@@ -68,6 +69,7 @@ private:
 
     void resolveHostnamesForWireGuardConfig();
     void resolveHostnamesForOVPNConfig();
+    void resolveHostnamesForXrayConfig();
     QString getSelectedRemoteCommand() const;
     QString getOvpnData() const;
 

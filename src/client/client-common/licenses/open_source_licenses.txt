@@ -21,6 +21,7 @@ This application uses the following open source software:
 - zlib (zlib License)
 - randomColor-cpp (MIT)
 - miniaudio (MIT)
+- Xray-core (MPL-2.0; https://github.com/XTLS/Xray-core/blob/main/LICENSE)
 
 
 ============================ LICENSES BELOW ==============================

@@ -44,6 +44,16 @@ LocationID LocationID::createCustomConfigLocationId(const QString &filename)
     return LocationID(CUSTOM_CONFIGS_LOCATION, 0, filename);
 }
 
+LocationID LocationID::createMultiHopLocationId()
+{
+    return LocationID(MULTIHOP_LOCATION, 0, QString());
+}
+
+LocationID LocationID::createNoneLocationId()
+{
+    return LocationID(NONE_LOCATION, 0, QString());
+}
+
 bool LocationID::isTopLevelLocation() const
 {
     WS_ASSERT(type_ != INVALID_LOCATION);

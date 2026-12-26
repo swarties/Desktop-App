@@ -6,6 +6,7 @@
 
 #include "engine/customconfigs/ovpncustomconfig.h"
 #include "engine/customconfigs/wireguardcustomconfig.h"
+#include "engine/customconfigs/xraycustomconfig.h"
 #include "engine/locationsmodel/customconfiglocationinfo.h"
 #include "types/locationid.h"
 
@@ -61,6 +62,26 @@ inline QSharedPointer<locationsmodel::CustomConfigLocationInfo> makeWireGuardCus
     const QString path = tmp.fileName();
     tmp.close();
     QSharedPointer<const customconfigs::ICustomConfig> config(customconfigs::WireguardCustomConfig::makeFromFile(path));
+    if (config.isNull() || !config->isCorrect()) {
+        return nullptr;
+    }
+    return QSharedPointer<locationsmodel::CustomConfigLocationInfo>::create(
+        LocationID::createCustomConfigLocationId(config->filename()), config);
+}
+
+inline QSharedPointer<locationsmodel::CustomConfigLocationInfo> makeXrayCustomConfigLocationInfo(
+    const QString &uri = "vless://11111111-1111-4111-8111-111111111111@1.2.3.4:443?security=tls&sni=edge.example.com")
+{
+    QTemporaryFile tmp(QDir::tempPath() + "/xraytest_XXXXXX.vless");
+    if (!tmp.open()) {
+        return nullptr;
+    }
+    QTextStream ts(&tmp);
+    ts << uri;
+    ts.flush();
+    const QString path = tmp.fileName();
+    tmp.close();
+    QSharedPointer<const customconfigs::ICustomConfig> config(customconfigs::XrayCustomConfig::makeFromFile(path));
     if (config.isNull() || !config->isCorrect()) {
         return nullptr;
     }

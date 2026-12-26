@@ -1,6 +1,7 @@
 #include "customconfiglocationinfo.h"
 #include "engine/customconfigs/ovpncustomconfig.h"
 #include "engine/customconfigs/wireguardcustomconfig.h"
+#include "engine/customconfigs/xraycustomconfig.h"
 #include "utils/log/categories.h"
 #include "utils/networkingvalidation.h"
 #include "utils/ws_assert.h"
@@ -70,6 +71,9 @@ void CustomConfigLocationInfo::resolveHostnames()
     case CUSTOM_CONFIG_WIREGUARD:
         resolveHostnamesForWireGuardConfig();
         break;
+    case CUSTOM_CONFIG_XRAY:
+        resolveHostnamesForXrayConfig();
+        break;
     default:
         WS_ASSERT(false);
         break;
@@ -127,6 +131,50 @@ void CustomConfigLocationInfo::resolveHostnamesForWireGuardConfig()
     }
     if (!isExistsHostnames)
     {
+        bAllResolved_ = true;
+        emit hostnamesResolved();
+    }
+}
+
+void CustomConfigLocationInfo::resolveHostnamesForXrayConfig()
+{
+    auto *config = dynamic_cast<customconfigs::XrayCustomConfig const *>(config_.data());
+    if (!config) {
+        WS_ASSERT(false);
+        return;
+    }
+
+    globalPort_ = config->getEndpointPort();
+    globalProtocol_ = "Xray";
+
+    bool isExistsHostnames = false;
+    const QStringList remotes = config->hostnames();
+    for (const QString &remote : remotes) {
+        if (NetworkingValidation::isIpv6(remote)) {
+            qCWarning(LOG_CONNECTION) << "Custom Xray config endpoint" << remote
+                                      << "is an IPv6 literal, skipping. IPv6 endpoint connections are not implemented yet.";
+            continue;
+        }
+        RemoteDescr rd;
+        rd.ipOrHostname_ = remote;
+        rd.isHostname = false;
+        rd.isResolved = false;
+        rd.port = globalPort_;
+        rd.protocol = globalProtocol_;
+        if (!NetworkingValidation::isIp(remote)) {
+            rd.isHostname = true;
+            isExistsHostnames = true;
+            auto callback = [this] (std::uint64_t requestId, const std::string &hostname, std::shared_ptr<WSNetDnsRequestResult> result)
+            {
+                QMetaObject::invokeMethod(this, [this, hostname, result] { // NOLINT: false positive for memory leak
+                    onDnsRequestFinished(hostname, result);
+                });
+            };
+            WSNet::instance()->dnsResolver()->lookup(remote.toStdString(), 0, IpFamily::kBoth, callback);
+        }
+        remotes_ << rd;
+    }
+    if (!isExistsHostnames) {
         bAllResolved_ = true;
         emit hostnamesResolved();
     }
@@ -260,6 +308,18 @@ QString CustomConfigLocationInfo::getOvpnConfigForSelectedEndpoint() const
     QString line = getSelectedRemoteCommand();
     line.replace(remotes_[selected_].ipOrHostname_, getSelectedIp());
     return getOvpnData() + line + "\r\n";
+}
+
+QString CustomConfigLocationInfo::getXrayConfigForSelectedEndpoint() const
+{
+    if (config_->type() != CUSTOM_CONFIG_XRAY) {
+        return QString();
+    }
+    const auto *config = dynamic_cast<customconfigs::XrayCustomConfig const *>(config_.data());
+    if (!config || !isExistSelectedNode()) {
+        return QString();
+    }
+    return config->outboundJsonForEndpoint(getSelectedIp(), getSelectedPort());
 }
 
 QString CustomConfigLocationInfo::getFilename() const
