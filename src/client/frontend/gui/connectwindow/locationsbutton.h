@@ -31,6 +31,7 @@ public:
     void updateScaling() override;
 
     void setIsExternalConfigMode(bool isExternalConfigMode);
+    void setLocationTab(LOCATION_TAB tab);
 
     bool handleKeyPressEvent(QKeyEvent *event);
 

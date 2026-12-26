@@ -42,6 +42,8 @@ CurrentConnectionDescr CustomConfigConnectionAttemptStrategy::getCurrentConnecti
         ccd.protocol = types::Protocol::fromString(locationInfo_->getSelectedProtocol());
         if (ccd.protocol.isWireGuardProtocol()) {
             ccd.wireGuard.customConfig = locationInfo_->getWireguardCustomConfig(ccd.ip);
+        } else if (ccd.protocol.isXrayProtocol()) {
+            ccd.xray.outboundJson = locationInfo_->getXrayConfigForSelectedEndpoint();
         } else {
             ccd.openVpn.customConfig = locationInfo_->getOvpnConfigForSelectedEndpoint();
         }
@@ -66,6 +68,9 @@ types::Protocol CustomConfigConnectionAttemptStrategy::preResolveProtocol() cons
 {
     if (locationInfo_->configType() == CUSTOM_CONFIG_WIREGUARD) {
         return types::Protocol::WIREGUARD;
+    }
+    if (locationInfo_->configType() == CUSTOM_CONFIG_XRAY) {
+        return types::Protocol::XRAY;
     }
     return types::Protocol::OPENVPN_UDP;
 }

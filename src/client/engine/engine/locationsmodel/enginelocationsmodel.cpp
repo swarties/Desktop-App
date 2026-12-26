@@ -35,6 +35,12 @@ void LocationsModel::setCustomConfigLocations(const QVector<QSharedPointer<const
     customConfigLocationsModel_->setCustomConfigs(customConfigs);
 }
 
+void LocationsModel::resendLocations()
+{
+    apiLocationsModel_->resendLocations();
+    customConfigLocationsModel_->resendLocations();
+}
+
 void LocationsModel::clear()
 {
     apiLocationsModel_->clear();

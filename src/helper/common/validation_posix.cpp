@@ -299,6 +299,23 @@ void sanitizeFirewallConfig(FirewallConfig &config)
         spdlog::error("sanitizeFirewallConfig: invalid vpnInterfaceName \"{}\", dropping it", config.vpnInterfaceName);
         config.vpnInterfaceName.clear();
     }
+    std::vector<FirewallHopInfo> validHops;
+    validHops.reserve(config.hops.size());
+    for (auto hop : config.hops) {
+        if (!hop.endpointIp.empty() && !isValidIpv4Address(hop.endpointIp)) {
+            spdlog::error("sanitizeFirewallConfig: invalid hop endpointIp, dropping hop");
+            continue;
+        }
+        if (!hop.interfaceName.empty() && !isValidInterfaceName(hop.interfaceName)) {
+            spdlog::error("sanitizeFirewallConfig: invalid hop interfaceName, dropping hop");
+            continue;
+        }
+        validHops.push_back(std::move(hop));
+        if (validHops.size() == 3) {
+            break;
+        }
+    }
+    config.hops = std::move(validHops);
     std::vector<unsigned int> validPorts;
     validPorts.reserve(config.staticPorts.size());
     for (unsigned int port : config.staticPorts) {

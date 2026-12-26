@@ -29,6 +29,7 @@ public:
     explicit ApiLocationsModel(QObject *parent, IConnectStateController *stateController, INetworkDetectionManager *networkDetectionManager);
 
     void setLocations(const QVector<api_responses::Location> &locations, const api_responses::StaticIps &staticIps);
+    void resendLocations();
     void clear();
 
     QSharedPointer<BaseLocationInfo> getMutableLocationInfoById(const LocationID &locationId);

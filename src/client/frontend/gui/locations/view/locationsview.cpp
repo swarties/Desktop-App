@@ -7,6 +7,7 @@
 
 #include "dpiscalemanager.h"
 #include "commongraphics/commongraphics.h"
+#include "commonwidgets/custommenuwidget.h"
 #include "graphicresources/fontmanager.h"
 
 namespace gui_locations {
@@ -51,9 +52,39 @@ LocationsView::LocationsView(QWidget *parent, QAbstractItemModel *model) : QScro
     connect(widget_, &ExpandableItemsWidget::selected, [this](const LocationID &lid) {
         emit selected(lid);
     });
+    connect(widget_, &ExpandableItemsWidget::multiHopSettingsClicked, [this]() {
+        emit multiHopSettingsClicked();
+    });
     connect(widget_, &ExpandableItemsWidget::clickedOnPremiumStarCity, [this]() {
         emit clickedOnPremiumStarCity();
     });
+    connect(widget_, &ExpandableItemsWidget::customConfigContextMenuRequested, this,
+            [this](const LocationID &lid, const QPoint &globalPos) {
+        CustomMenuWidget menu;
+        menu.setColorScheme(true);
+        enum MenuAction {
+            ACTION_RENAME = 100,
+            ACTION_DELETE
+        };
+        menu.addItem(tr("Rename"), ACTION_RENAME);
+        menu.addItem(tr("Delete"), ACTION_DELETE);
+        QAction *picked = menu.exec(globalPos);
+        if (picked != nullptr) {
+            if (picked->data().toInt() == ACTION_DELETE) {
+                emit customConfigDeleteRequested(lid);
+            } else {
+                widget_->startInlineRename(lid);
+            }
+        }
+    });
+    connect(widget_, &ExpandableItemsWidget::customConfigDeleteRequested, this,
+            &LocationsView::customConfigDeleteRequested);
+}
+
+void LocationsView::setCustomConfigActionsEnabled(bool enabled)
+{
+    cityItemDelegate_->setCustomConfigActionsEnabled(enabled);
+    widget_->update();
 }
 
 LocationsView::~LocationsView()

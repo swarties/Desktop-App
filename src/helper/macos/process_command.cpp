@@ -200,7 +200,7 @@ std::string executeOpenVPN(const std::string &pars, uid_t clientUid)
     // failure and kill the OpenVPN we just spawned so the client's retry doesn't leave an orphaned
     // process fighting over the same socket path (mirrors the Windows path).
     std::string detail;
-    if (!OvpnMgmt::waitAndRelaxPerms(clientUid, ovpnPid, OVPN::logPath(), detail)) {
+    if (!OvpnMgmt::waitAndRelaxPerms(clientUid, ovpnPid, OVPN::logPath(), WS_OVPN_MGMT_SOCKET, detail)) {
         OvpnMgmt::killOpenVPN();
         return serializeResult(false, detail);
     }

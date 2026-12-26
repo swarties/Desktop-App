@@ -73,6 +73,14 @@ ConnectWindowItem::ConnectWindowItem(QGraphicsObject *parent, Preferences *prefe
     connect(cityName2Text_, &CommonGraphics::TextButton::hoverEnter, this, &ConnectWindowItem::onSecondNameHoverEnter);
     connect(cityName2Text_, &CommonGraphics::TextButton::hoverLeave, this, &ConnectWindowItem::onFirstOrSecondNameHoverLeave);
 
+    locationSettingsButton_ = new IconButton(24, 24, "login/SETTINGS_ICON", "", this, OPACITY_SIXTY, OPACITY_FULL);
+    locationSettingsButton_->setVisible(false);
+    connect(locationSettingsButton_, &IconButton::clicked, this, [this]() {
+        if (settingsTab_ != LOCATION_TAB_NONE) {
+            emit locationSettingsClicked(settingsTab_);
+        }
+    });
+
     preferencesButton_ = new IconButton(20, 24, "MENU_ICON", "", this, 0.5);
     connect(preferencesButton_, &IconButton::clicked, this, &ConnectWindowItem::preferencesClick);
 
@@ -226,9 +234,14 @@ void ConnectWindowItem::updateScaling()
     updatePositions();
 }
 
-void ConnectWindowItem::updateLocationInfo(const QString &firstName, const QString &secondName, const QString &countryCode, PingTime pingTime, bool isCustomConfig)
+void ConnectWindowItem::updateLocationInfo(const QString &firstName, const QString &secondName, const QString &countryCode, PingTime pingTime, bool hideProtocol, LOCATION_TAB settingsTab)
 {
-    if (fullFirstName_ != firstName || fullSecondName_ != secondName)
+    const bool settingsChanged = settingsTab_ != settingsTab;
+    settingsTab_ = settingsTab;
+    if (locationSettingsButton_) {
+        locationSettingsButton_->setVisible(settingsTab_ != LOCATION_TAB_NONE);
+    }
+    if (settingsChanged || fullFirstName_ != firstName || fullSecondName_ != secondName)
     {
         fullFirstName_ = firstName;
         fullSecondName_ = secondName;
@@ -238,10 +251,10 @@ void ConnectWindowItem::updateLocationInfo(const QString &firstName, const QStri
 
     // if custom but button is visible, make it invisible
     // if not custom but button is invisible, make it visible
-    connectStateProtocolPort_->setProtocolButtonVisible(!isCustomConfig);
+    connectStateProtocolPort_->setProtocolButtonVisible(!hideProtocol);
 
     // If the user is in custom config mode, ensure the protocol line is not clickable to prevent display of the protocol selection screen.
-    connectStateProtocolPort_->setClickableHoverable(!isCustomConfig, true);
+    connectStateProtocolPort_->setClickableHoverable(!hideProtocol, true);
 }
 
 void ConnectWindowItem::updateConnectState(const types::ConnectState &newConnectState)
@@ -284,6 +297,11 @@ void ConnectWindowItem::updateFirewallInfo()
 void ConnectWindowItem::updateLocationsState(bool isExpanded)
 {
     locationsButton_->onLocationsExpandStateChanged(isExpanded);
+}
+
+void ConnectWindowItem::setLocationTab(LOCATION_TAB tab)
+{
+    locationsButton_->setLocationTab(tab);
 }
 
 void ConnectWindowItem::updateMyIp(const QString &ip, bool isPinned)
@@ -568,6 +586,13 @@ void ConnectWindowItem::updatePositions()
         firewallButton_->setPos(16*G_SCALE, 235*G_SCALE);
         firewallInfo_->setPos(65*G_SCALE, 238*G_SCALE);
     }
+
+    if (locationSettingsButton_) {
+        const int settingsX = cityName2Text_->pos().x() + cityName2Text_->boundingRect().width() + 10*G_SCALE;
+        const int settingsY = cityName1Text_->pos().y()
+            + (cityName1Text_->boundingRect().height() - locationSettingsButton_->boundingRect().height()) / 2;
+        locationSettingsButton_->setPos(settingsX, settingsY);
+    }
 }
 
 void ConnectWindowItem::updateShortenedText()
@@ -581,8 +606,11 @@ void ConnectWindowItem::updateShortenedText()
     QFont font2 = cityName2Text_->getFont();
     QFontMetrics fm2(font2);
 
-    // 16px on either end and 8px between the two names
-    int availableWidth = boundingRect().width() - 40*G_SCALE;
+    // 16px on either end and 8px between the two names; leave room for the location settings button.
+    const int settingsReserve = settingsTab_ != LOCATION_TAB_NONE && locationSettingsButton_
+        ? 10*G_SCALE + static_cast<int>(locationSettingsButton_->boundingRect().width())
+        : 0;
+    int availableWidth = boundingRect().width() - 40*G_SCALE - settingsReserve;
 
     // Everything fits, no need to elide
     if (fm1.horizontalAdvance(fullFirstName_) + fm2.horizontalAdvance(fullSecondName_) <= availableWidth) {

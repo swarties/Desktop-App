@@ -184,6 +184,9 @@ void TrayIcon::createMenuItems()
         } else {
             trayMenu_.addAction(tr("Disconnect"), this, &TrayIcon::disconnectClick);
         }
+#if defined(Q_OS_LINUX)
+        trayMenu_.addAction(tr("Multi-hop chain..."), this, &TrayIcon::multiHopClick);
+#endif
         trayMenu_.addSeparator();
 
 #ifndef Q_OS_LINUX

@@ -11,15 +11,20 @@ namespace ConnectWindow {
 LocationsMenu::LocationsMenu(ScalableGraphicsObject *parent)
     : ScalableGraphicsObject(parent), curSearchPos_(140), isExternalConfigMode_(false)
 {
-    allLocations_ = new IconButton(32, 32, "locations/ALL_LOCATION_ICON_DESELECTED", "", this);
+    allLocations_ = new IconButton(28, 28, "locations/ALL_LOCATION_ICON_DESELECTED", "", this);
     connect(allLocations_, &IconButton::clicked, this, &LocationsMenu::onAllLocationsClicked);
-    favoriteLocations_ = new IconButton(32, 32, "locations/FAV_ICON_DESELECTED", "", this);
+    favoriteLocations_ = new IconButton(28, 28, "locations/FAV_ICON_DESELECTED", "", this);
     connect(favoriteLocations_, &IconButton::clicked, this, &LocationsMenu::onFavoriteLocationsClicked);
-    configuredLocations_ = new IconButton(32, 32, "locations/CONFIG_ICON_DESELECTED", "", this);
+    configuredLocations_ = new IconButton(28, 28, "locations/CONFIG_ICON_DESELECTED", "", this);
     connect(configuredLocations_, &IconButton::clicked, this, &LocationsMenu::onConfiguredLocationsClicked);
-    staticIpsLocations_ = new IconButton(32, 32, "locations/STATIC_IP_ICON_DESELECTED", "", this);
+    staticIpsLocations_ = new IconButton(28, 28, "locations/STATIC_IP_ICON_DESELECTED", "", this);
     connect(staticIpsLocations_, &IconButton::clicked, this, &LocationsMenu::onStaticIpsLocationsClicked);
-    searchLocations_ = new IconButton(32, 32, "locations/SEARCH_ICON_DESELECTED", "", this);
+    multiHopLocations_ = new IconButton(28, 28, "locations/MULTIHOP_ICON_DESELECTED", "", this);
+    connect(multiHopLocations_, &IconButton::clicked, this, &LocationsMenu::onMultiHopLocationsClicked);
+#if !defined(Q_OS_LINUX)
+    multiHopLocations_->hide();
+#endif
+    searchLocations_ = new IconButton(28, 28, "locations/SEARCH_ICON_DESELECTED", "", this);
     connect(searchLocations_, &IconButton::clicked, this, &LocationsMenu::onSearchLocationsClicked);
 
     searchLineEdit_ = new CommonWidgets::CustomMenuLineEdit();
@@ -36,7 +41,7 @@ LocationsMenu::LocationsMenu(ScalableGraphicsObject *parent)
     searchTypingDelayTimer_.setInterval(100);
     connect(&searchTypingDelayTimer_, &QTimer::timeout, this, &LocationsMenu::onSearchTypingDelayTimerTimeout);
 
-    searchCancel_ = new IconButton(32, 32, "locations/SEARCH_CANCEL_ICON", "", this);
+    searchCancel_ = new IconButton(28, 28, "locations/SEARCH_CANCEL_ICON", "", this);
     connect(searchCancel_, &IconButton::clicked, this, &LocationsMenu::onSearchCancelClicked);
     searchCancel_->hide();
 
@@ -62,6 +67,11 @@ LocationsMenu::LocationsMenu(ScalableGraphicsObject *parent)
         case LOCATION_TAB_FAVORITE_LOCATIONS:
             onFavoriteLocationsClicked();
             break;
+#if defined(Q_OS_LINUX)
+        case LOCATION_TAB_MULTIHOP_LOCATIONS:
+            onMultiHopLocationsClicked();
+            break;
+#endif
         default:
             onAllLocationsClicked();
             break;
@@ -71,7 +81,7 @@ LocationsMenu::LocationsMenu(ScalableGraphicsObject *parent)
 
 QRectF LocationsMenu::boundingRect() const
 {
-    return QRectF(0, 0, 156*G_SCALE, 32*G_SCALE);
+    return QRectF(0, 0, 168*G_SCALE, 32*G_SCALE);
 }
 
 void LocationsMenu::updateScaling()
@@ -91,15 +101,44 @@ void LocationsMenu::updatePositions()
 {
     if (!isExternalConfigMode_) {
         allLocations_->setPos(0*G_SCALE, 0);
-        favoriteLocations_->setPos(35*G_SCALE, 0);
-        staticIpsLocations_->setPos(70*G_SCALE, 0);
-        configuredLocations_->setPos(105*G_SCALE, 0);
+        favoriteLocations_->setPos(28*G_SCALE, 0);
+        staticIpsLocations_->setPos(56*G_SCALE, 0);
+        configuredLocations_->setPos(84*G_SCALE, 0);
+        multiHopLocations_->setPos(112*G_SCALE, 0);
         searchLocations_->setPos(curSearchPos_*G_SCALE, 0);
 
-        searchLineEdit_->setGeometry(32*G_SCALE, 4*G_SCALE, 108*G_SCALE, 24*G_SCALE);
+        searchLineEdit_->setGeometry(32*G_SCALE, 4*G_SCALE, 104*G_SCALE, 24*G_SCALE);
         searchCancel_->setPos(140*G_SCALE, 0);
     } else {
         configuredLocations_->setPos(140*G_SCALE, 0);
+    }
+}
+
+void LocationsMenu::selectTab(LOCATION_TAB tab)
+{
+    switch (tab) {
+        case LOCATION_TAB_ALL_LOCATIONS:
+            onAllLocationsClicked();
+            break;
+        case LOCATION_TAB_CONFIGURED_LOCATIONS:
+            onConfiguredLocationsClicked();
+            break;
+        case LOCATION_TAB_STATIC_IPS_LOCATIONS:
+            onStaticIpsLocationsClicked();
+            break;
+        case LOCATION_TAB_FAVORITE_LOCATIONS:
+            onFavoriteLocationsClicked();
+            break;
+#if defined(Q_OS_LINUX)
+        case LOCATION_TAB_MULTIHOP_LOCATIONS:
+            onMultiHopLocationsClicked();
+            break;
+#endif
+        case LOCATION_TAB_SEARCH_LOCATIONS:
+            onSearchLocationsClicked();
+            break;
+        default:
+            break;
     }
 }
 
@@ -139,6 +178,19 @@ void LocationsMenu::onFavoriteLocationsClicked()
     emit locationTabClicked(LOCATION_TAB_FAVORITE_LOCATIONS);
 }
 
+void LocationsMenu::onMultiHopLocationsClicked()
+{
+#if !defined(Q_OS_LINUX)
+    onAllLocationsClicked();
+    return;
+#endif
+    updateSelectedTab(multiHopLocations_);
+    prevTab_ = curTab_;
+    curTab_ = LOCATION_TAB_MULTIHOP_LOCATIONS;
+    PersistentState::instance().setLastLocationTab(curTab_);
+    emit locationTabClicked(LOCATION_TAB_MULTIHOP_LOCATIONS);
+}
+
 void LocationsMenu::onSearchLocationsClicked()
 {
     updateSelectedTab(searchLocations_);
@@ -150,10 +202,10 @@ void LocationsMenu::onSearchLocationsClicked()
 
 void LocationsMenu::updateSelectedTab(IconButton *selectedButton)
 {
-    static const QString prefixes[] = { "locations/ALL_LOCATION_ICON", "locations/CONFIG_ICON", "locations/STATIC_IP_ICON", "locations/FAV_ICON", "locations/SEARCH_ICON" };
-    IconButton *buttons[] = { allLocations_, configuredLocations_, staticIpsLocations_, favoriteLocations_, searchLocations_ };
+    static const QString prefixes[] = { "locations/ALL_LOCATION_ICON", "locations/CONFIG_ICON", "locations/STATIC_IP_ICON", "locations/FAV_ICON", "locations/MULTIHOP_ICON", "locations/SEARCH_ICON" };
+    IconButton *buttons[] = { allLocations_, configuredLocations_, staticIpsLocations_, favoriteLocations_, multiHopLocations_, searchLocations_ };
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         IconButton *button = buttons[i];
         if (button == selectedButton) {
             button->setIcon(prefixes[i] + "_SELECTED", false);
@@ -173,6 +225,7 @@ void LocationsMenu::onLanguageChanged()
     configuredLocations_->setTooltip(tr("Custom configs"));
     staticIpsLocations_->setTooltip(tr("Static IPs"));
     favoriteLocations_->setTooltip(tr("Favourites"));
+    multiHopLocations_->setTooltip(tr("Multi-hop"));
     searchLocations_->setTooltip(tr("Search"));
 }
 
@@ -204,6 +257,11 @@ void LocationsMenu::onSearchCancelClicked()
         case LOCATION_TAB_FAVORITE_LOCATIONS:
             onFavoriteLocationsClicked();
             break;
+#if defined(Q_OS_LINUX)
+        case LOCATION_TAB_MULTIHOP_LOCATIONS:
+            onMultiHopLocationsClicked();
+            break;
+#endif
         default:
         case LOCATION_TAB_ALL_LOCATIONS:
             onAllLocationsClicked();
@@ -217,6 +275,7 @@ void LocationsMenu::showSearch()
     configuredLocations_->hide();
     staticIpsLocations_->hide();
     favoriteLocations_->hide();
+    multiHopLocations_->hide();
 
     // Line edit & cancel button are shown when animation is finished
     startAnAnimation(searchAnimation_, curSearchPos_, 0, ANIMATION_SPEED_FAST);
@@ -250,6 +309,9 @@ void LocationsMenu::onSearchAnimationFinished()
         configuredLocations_->show();
         staticIpsLocations_->show();
         favoriteLocations_->show();
+#if defined(Q_OS_LINUX)
+        multiHopLocations_->show();
+#endif
         updatePositions();
     }
 }
@@ -316,7 +378,9 @@ bool LocationsMenu::handleLeftKey()
         return false;
     }
 
-    if (curTab_ == LOCATION_TAB_CONFIGURED_LOCATIONS) {
+    if (curTab_ == LOCATION_TAB_MULTIHOP_LOCATIONS) {
+        onConfiguredLocationsClicked();
+    } else if (curTab_ == LOCATION_TAB_CONFIGURED_LOCATIONS) {
         onStaticIpsLocationsClicked();
     } else if (curTab_ == LOCATION_TAB_STATIC_IPS_LOCATIONS) {
         onFavoriteLocationsClicked();
@@ -335,6 +399,12 @@ bool LocationsMenu::handleRightKey()
     if (curTab_ == LOCATION_TAB_ALL_LOCATIONS) {
         onFavoriteLocationsClicked();
     } else if (curTab_ == LOCATION_TAB_CONFIGURED_LOCATIONS) {
+#if defined(Q_OS_LINUX)
+        onMultiHopLocationsClicked();
+#else
+        onSearchLocationsClicked();
+#endif
+    } else if (curTab_ == LOCATION_TAB_MULTIHOP_LOCATIONS) {
         onSearchLocationsClicked();
     } else if (curTab_ == LOCATION_TAB_STATIC_IPS_LOCATIONS) {
         onConfiguredLocationsClicked();
@@ -359,6 +429,7 @@ void LocationsMenu::setIsExternalConfigMode(bool isExternalConfigMode)
         allLocations_->hide();
         staticIpsLocations_->hide();
         favoriteLocations_->hide();
+        multiHopLocations_->hide();
         searchLocations_->hide();
         searchLineEdit_->hide();
         searchCancel_->hide();
@@ -368,6 +439,9 @@ void LocationsMenu::setIsExternalConfigMode(bool isExternalConfigMode)
         allLocations_->show();
         staticIpsLocations_->show();
         favoriteLocations_->show();
+#if defined(Q_OS_LINUX)
+        multiHopLocations_->show();
+#endif
         searchLocations_->show();
         updatePositions();
     }

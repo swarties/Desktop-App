@@ -1,8 +1,8 @@
 target_sources(gui PRIVATE
     locationswindow.cpp
     locationswindow.h
-    widgetlocations/configfooterinfo.cpp
-    widgetlocations/configfooterinfo.h
+    widgetlocations/customconfigaddbar.cpp
+    widgetlocations/customconfigaddbar.h
     widgetlocations/emptylistwidget.cpp
     widgetlocations/emptylistwidget.h
     widgetlocations/locationstab.cpp

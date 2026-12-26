@@ -316,9 +316,24 @@ bool OpenVPNConnection::runOpenVPN()
     }
     return ok;
 #else
-    // On POSIX the management interface is a root-owned unix domain socket (fixed path); no port.
-    return helper_->executeOpenVPN(config_, httpProxy, httpPort, socksProxy, socksPort, connectErrorDetail_);
+    // On POSIX the management interface is a root-owned unix domain socket; multi-hop uses one
+    // distinct socket path per hop interface.
+    return helper_->executeOpenVPN(config_, httpProxy, httpPort, socksProxy, socksPort, connectErrorDetail_,
+                                    instanceName(), descr_.fwmark != 0 ? descr_.fwmark : 20310u);
 #endif
+}
+
+QString OpenVPNConnection::instanceName() const
+{
+    return descr_.adapterName.isEmpty() ? QStringLiteral("tun420") : descr_.adapterName;
+}
+
+QString OpenVPNConnection::mgmtSocketPath() const
+{
+    if (descr_.adapterName.isEmpty() || descr_.adapterName == QStringLiteral("tun420")) {
+        return QStringLiteral(WS_OVPN_MGMT_SOCKET);
+    }
+    return QStringLiteral(WS_OVPN_MGMT_SOCKET) + QStringLiteral(".") + descr_.adapterName;
 }
 
 void OpenVPNConnection::run()
@@ -462,7 +477,7 @@ void OpenVPNConnection::asyncConnectToManagementSocket()
     endpoint.port(stateVariables_.openVpnPort);
     endpoint.address(boost::asio::ip::make_address("127.0.0.1"));
 #else
-    boost::asio::local::stream_protocol::endpoint endpoint(WS_OVPN_MGMT_SOCKET);
+    boost::asio::local::stream_protocol::endpoint endpoint(mgmtSocketPath().toStdString());
 #endif
     stateVariables_.socket.reset(new ManagementSocket(io_context_));
     stateVariables_.socket->async_connect(endpoint, boost::bind(&OpenVPNConnection::funcConnectToOpenVPN, this,

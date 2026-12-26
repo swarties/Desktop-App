@@ -229,7 +229,7 @@ void Server::run()
         spdlog::error("Could not get group info for " WS_PRODUCT_NAME_LOWER);
     }
     std::filesystem::permissions(WS_LINUX_RUN_DIR,
-        std::filesystem::perms::owner_all | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec,
+        std::filesystem::perms::owner_all | std::filesystem::perms::group_exec,
         ec);
 #else // dev mode
     std::filesystem::permissions(WS_LINUX_RUN_DIR,

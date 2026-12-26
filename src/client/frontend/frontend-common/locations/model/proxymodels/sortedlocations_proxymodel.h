@@ -14,6 +14,8 @@ public:
     explicit SortedLocationsProxyModel(QObject *parent = nullptr);
     void setLocationOrder(ORDER_LOCATION_TYPE orderLocationType);
     void setFilter(const QString &filter);
+    void setIncludeCustomConfigs(bool include);
+    void setExcludeSpecialRows(bool exclude);
 
 protected:
     bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
@@ -22,6 +24,8 @@ protected:
 private:
     ORDER_LOCATION_TYPE orderLocationsType_;
     QString filter_;
+    bool includeCustomConfigs_ = false;
+    bool excludeSpecialRows_ = false;
 
     bool lessThanByGeography(const QModelIndex &left, const QModelIndex &right) const;
     bool lessThanByAlphabetically(const QModelIndex &left, const QModelIndex &right) const;

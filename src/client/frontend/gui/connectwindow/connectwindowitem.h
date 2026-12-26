@@ -42,11 +42,12 @@ public:
     void setCustomConfigMode(bool isCustomConfig);
     void setIpUtilsEnabled(bool enabled);
     void hideMenus();
+    void setLocationTab(LOCATION_TAB tab);
 
     bool handleKeyPressEvent(QKeyEvent *event);
 
 public slots:
-    void updateLocationInfo(const QString &firstName, const QString &secondName, const QString &countryCode, PingTime pingTime, bool isCustomConfig);
+    void updateLocationInfo(const QString &firstName, const QString &secondName, const QString &countryCode, PingTime pingTime, bool hideProtocol, LOCATION_TAB settingsTab = LOCATION_TAB_NONE);
     void updateConnectState(const types::ConnectState & newConnectState);
     void updateFirewallState(bool isFirewallEnabled);
     void updateLocationsState(bool isExpanded);
@@ -102,6 +103,7 @@ signals:
     void unpinIp(const QString &ip);
 
     void locationTabClicked(LOCATION_TAB tab);
+    void locationSettingsClicked(LOCATION_TAB tab);
     void searchFilterChanged(const QString &filter);
     void locationsKeyPressed(QKeyEvent *event);
 
@@ -125,6 +127,7 @@ private:
     ConnectStateProtocolPort *connectStateProtocolPort_;
     CommonGraphics::TextButton *cityName1Text_;
     CommonGraphics::TextButton *cityName2Text_;
+    IconButton *locationSettingsButton_;
     LocationsButton *locationsButton_;
     ToggleButton *firewallButton_;
     IconButton *firewallInfo_;
@@ -143,6 +146,7 @@ private:
 
     QString fullFirstName_;
     QString fullSecondName_;
+    LOCATION_TAB settingsTab_ = LOCATION_TAB_NONE;
 
     QString connectionTime_;
     QString dataTransferred_;

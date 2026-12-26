@@ -28,6 +28,9 @@
 #include "utils.h"
 #include "utils/log/debug_trace.h"
 #include "wireguard/wireguardcontroller.h"
+#include "routes_manager/hop_dns_resolver.h"
+#include "routes_manager/multihop_policy.h"
+#include "xray/xraycontroller.h"
 
 std::string processCommand(HelperCommand cmdId, const std::string &pars, uid_t clientUid)
 {
@@ -77,7 +80,7 @@ std::string sendConnectStatus(const std::string &pars)
 {
     WS_DEBUG_TRACE_SCOPE("sendConnectStatus");
     ConnectStatus cs;
-    deserializePars(pars, cs.isConnected, cs.protocol, cs.defaultAdapter, cs.vpnAdapter, cs.connectedIp, cs.remoteIp, cs.dnsWhitelistIps);
+    deserializePars(pars, cs.isConnected, cs.protocol, cs.defaultAdapter, cs.vpnAdapter, cs.connectedIp, cs.remoteIp, cs.dnsWhitelistIps, cs.hops);
 
     // IP fields are types::IpAddress; deserialization already yields either a valid address
     // or one with valid_ == false. Downstream code handles invalid addresses gracefully,
@@ -96,6 +99,31 @@ std::string sendConnectStatus(const std::string &pars)
         !checkIface(cs.vpnAdapter.adapterName, "vpnAdapter.adapterName") ||
         !checkIface(cs.vpnAdapter.adapterNameV6, "vpnAdapter.adapterNameV6")) {
         return serializeResult(false);
+    }
+    if (cs.hops.size() > multihop::kMaxHops) {
+        spdlog::error("sendConnectStatus: hop chain exceeds supported interfaces, rejecting");
+        return serializeResult(false);
+    }
+    for (size_t i = 0; i < cs.hops.size(); ++i) {
+        const auto &hop = cs.hops[i];
+        if (!checkIface(hop.adapter.adapterName, "hop.adapter.adapterName") ||
+            !checkIface(hop.adapter.adapterNameV6, "hop.adapter.adapterNameV6")) {
+            return serializeResult(false);
+        }
+        if (hop.remoteIp.isValid() && !hop.remoteIp.isV4()) {
+            spdlog::error("sendConnectStatus: hop remoteIp must be IPv4, rejecting");
+            return serializeResult(false);
+        }
+    }
+    if (!cs.hops.empty() && cs.hops.size() > 1) {
+        bool validRoles = cs.hops.front().role == HopRole::Entry && cs.hops.back().role == HopRole::Exit;
+        for (size_t i = 1; validRoles && i + 1 < cs.hops.size(); ++i) {
+            validRoles = cs.hops[i].role == HopRole::Buffer;
+        }
+        if (!validRoles) {
+            spdlog::error("sendConnectStatus: invalid hop role ordering, rejecting");
+            return serializeResult(false);
+        }
     }
 
     bool success = SplitTunneling::instance().setConnectParams(cs);
@@ -178,7 +206,16 @@ std::string executeOpenVPN(const std::string &pars, uid_t clientUid)
     std::string config, httpProxy, socksProxy;
     unsigned int httpPort, socksPort;
     CmdDnsManager dnsManager;
-    deserializePars(pars, config, httpProxy, httpPort, socksProxy, socksPort, dnsManager);
+    std::string instanceName;
+    uint32_t mark = 0;
+    deserializePars(pars, config, httpProxy, httpPort, socksProxy, socksPort, dnsManager, instanceName, mark);
+    if (instanceName.empty()) {
+        instanceName = TunnelInterfaceNames::kOpenVpn;
+    }
+    if (mark == 0) {
+        mark = marks::kOpenVpnFwMark;
+    }
+    const OVPN::InstancePaths paths = OVPN::instancePathsFor(instanceName);
 
     std::string script = Utils::getDnsScript(dnsManager);
     if (script.empty()) {
@@ -210,17 +247,18 @@ std::string executeOpenVPN(const std::string &pars, uid_t clientUid)
         socksProxy = "";
     }
 
-    // Ensure any previous OpenVPN is fully gone before writeOVPNFile recreates the shared management
-    // socket and we spawn a new instance.
-    OvpnMgmt::killOpenVPN();
+    // Only a first/default instance may sweep old processes; a later chain hop must not kill
+    // earlier hops that are already carrying traffic.
+    if (instanceName == TunnelInterfaceNames::kOpenVpn) {
+        OvpnMgmt::killOpenVPN();
+    }
 
-    // OpenVPN uses a fixed device name, so a device left behind (e.g. by an OpenVPN that was killed
-    // before it could close it) would make the new one fail to open. The kernel used to pick a fresh
-    // tunN instead.
-    if (if_nametoindex(TunnelInterfaceNames::kOpenVpn) != 0) {
-        spdlog::warn("executeOpenVPN: removing leftover device {}", TunnelInterfaceNames::kOpenVpn);
-        if (Utils::executeCommand("ip", {"link", "del", TunnelInterfaceNames::kOpenVpn}) != 0) {
-            spdlog::error("executeOpenVPN: could not remove {}; OpenVPN will fail to open it", TunnelInterfaceNames::kOpenVpn);
+    // A device left behind by a previous instance with the same hop name would make the new one
+    // fail to open.
+    if (if_nametoindex(paths.deviceName.c_str()) != 0) {
+        spdlog::warn("executeOpenVPN: removing leftover device {}", paths.deviceName);
+        if (Utils::executeCommand("ip", {"link", "del", paths.deviceName}) != 0) {
+            spdlog::error("executeOpenVPN: could not remove {}; OpenVPN will fail to open it", paths.deviceName);
         }
     }
 
@@ -230,7 +268,7 @@ std::string executeOpenVPN(const std::string &pars, uid_t clientUid)
     }
 
     std::vector<std::string> extraArgs;
-    if (!OVPN::writeOVPNFile(script, config, httpProxy, httpPort, socksProxy, socksPort, mgmtClientUser, extraArgs)) {
+    if (!OVPN::writeOVPNFile(script, config, httpProxy, httpPort, socksProxy, socksPort, mgmtClientUser, paths, extraArgs)) {
         spdlog::error("Could not write OpenVPN config");
         return serializeResult(false, std::string());
     }
@@ -248,9 +286,9 @@ std::string executeOpenVPN(const std::string &pars, uid_t clientUid)
     // first or that fatal exits before anything is written. A log directive in the file cannot
     // replace it: the parser allowlist rejects that name, and the redirect ignores a second --log.
     // Later arguments still override the file.
-    std::vector<std::string> args = {"--mark", std::to_string(marks::kOpenVpnFwMark),
-                                     "--log", OVPN::logPath(),
-                                     "--config", WS_LINUX_RUN_DIR "/config.ovpn"};
+    std::vector<std::string> args = {"--mark", std::to_string(mark),
+                                     "--log", paths.logPath,
+                                     "--config", paths.configPath};
     args.insert(args.end(), extraArgs.begin(), extraArgs.end());
     pid_t ovpnPid = 0;
     WS_DEBUG_TRACE_EVENT("executeOpenVPN spawn");
@@ -263,7 +301,7 @@ std::string executeOpenVPN(const std::string &pars, uid_t clientUid)
     // failure and kill the OpenVPN we just spawned so the client's retry doesn't leave an orphaned
     // process fighting over the same socket path (mirrors the Windows path).
     std::string detail;
-    if (!OvpnMgmt::waitAndRelaxPerms(clientUid, ovpnPid, OVPN::logPath(), detail)) {
+    if (!OvpnMgmt::waitAndRelaxPerms(clientUid, ovpnPid, paths.logPath, paths.mgmtSocket, detail)) {
         OvpnMgmt::killOpenVPN();
         return serializeResult(false, detail);
     }
@@ -285,15 +323,24 @@ std::string startWireGuard(const std::string &pars)
     WS_DEBUG_TRACE_SCOPE("startWireGuard");
     bool isAmneziaWG = false;
     bool verboseLogging = false;
-    deserializePars(pars, isAmneziaWG, verboseLogging);
-    bool success = WireGuardController::instance().start(isAmneziaWG, verboseLogging);
+    std::string deviceName;
+    deserializePars(pars, isAmneziaWG, verboseLogging, deviceName);
+    if (deviceName.empty()) {
+        deviceName = TunnelInterfaceNames::kWireGuard;
+    }
+    bool success = WireGuardController::instance().start(deviceName, isAmneziaWG, verboseLogging);
     return serializeResult(success);
 }
 
 std::string stopWireGuard(const std::string &pars)
 {
     WS_DEBUG_TRACE_SCOPE("stopWireGuard");
-    bool success = WireGuardController::instance().stop();
+    std::string deviceName;
+    deserializePars(pars, deviceName);
+    if (deviceName.empty()) {
+        deviceName = TunnelInterfaceNames::kWireGuard;
+    }
+    bool success = WireGuardController::instance().stop(deviceName);
     return serializeResult(success);
 }
 
@@ -306,12 +353,17 @@ std::string configureWireGuard(const std::string &pars)
     CmdDnsManager dnsManager;
     AmneziawgConfig amneziawgConfig;
     bool disconnectOnStaleHandshake = true;
+    std::string deviceName;
+    uint32_t mark = 0;
     deserializePars(pars, clientPrivateKey, clientIpAddress, clientDnsAddressList, peerPublicKey,
                     peerPresharedKey, peerEndpoint, allowedIps, listenPort, dnsManager, amneziawgConfig, persistentKeepalive,
-                    disconnectOnStaleHandshake);
+                    disconnectOnStaleHandshake, deviceName, mark);
+    if (deviceName.empty()) {
+        deviceName = TunnelInterfaceNames::kWireGuard;
+    }
 
     bool success = false;
-    if (WireGuardController::instance().isInitialized()) {
+    if (WireGuardController::instance().isInitialized(deviceName)) {
         do {
             std::vector<std::string> allowed_ips_vector = WireGuardController::instance().splitAndDeduplicateAllowedIps(allowedIps);
             if (allowed_ips_vector.size() < 1) {
@@ -324,13 +376,11 @@ std::string configureWireGuard(const std::string &pars)
                 break;
             }
 
-            // The fwmark is fixed so the kill-switch firewall and the WG socket mark always agree;
-            // only the routing-table id is chosen dynamically (it may already be occupied).
-            const uint32_t fwmark = marks::kWireGuardFwMark;
+            const uint32_t fwmark = mark != 0 ? mark : marks::kWireGuardFwMark;
             const uint32_t routingTable = WireGuardController::instance().getRoutingTable();
-            spdlog::info("Fwmark = {}, routing table = {}", fwmark, routingTable);
+            spdlog::info("WireGuard {} fwmark = {}, routing table = {}", deviceName, fwmark, routingTable);
 
-            if (!WireGuardController::instance().configure(clientPrivateKey,
+            if (!WireGuardController::instance().configure(deviceName, clientPrivateKey,
                                                            peerPublicKey, peerPresharedKey,
                                                            peerEndpoint, allowed_ips_vector,
                                                            fwmark, listenPort, amneziawgConfig, persistentKeepalive, disconnectOnStaleHandshake)) {
@@ -338,7 +388,15 @@ std::string configureWireGuard(const std::string &pars)
                 break;
             }
 
-            if (!WireGuardController::instance().configureDefaultRouteMonitor(peerEndpoint)) {
+            // Single-hop WireGuard needs a direct main-table route to its endpoint so its handshake does
+            // not loop into its own tunnel. An inner multi-hop WireGuard hop is different: its endpoint
+            // must go through the previous hop via RoutesManager, so a direct main-table /32 route would
+            // bypass the outer tunnel.
+            const bool isInnerHop =
+                SplitTunneling::instance().isConnected() && !SplitTunneling::instance().currentHops().empty();
+            if (isInnerHop) {
+                spdlog::info("WireGuard {} is an inner hop; keeping endpoint routed through the previous hop", deviceName);
+            } else if (!WireGuardController::instance().configureDefaultRouteMonitor(deviceName, peerEndpoint)) {
                 spdlog::error("WireGuard: configureDefaultRouteMonitor() failed");
                 break;
             }
@@ -347,7 +405,7 @@ std::string configureWireGuard(const std::string &pars)
                 spdlog::error("WireGuard: could not find appropriate dns manager script");
                 break;
             }
-            if (!WireGuardController::instance().configureAdapter(clientIpAddress,
+            if (!WireGuardController::instance().configureAdapter(deviceName, clientIpAddress,
                                                                   clientDnsAddressList,
                                                                   script,
                                                                   allowed_ips_vector,
@@ -365,10 +423,71 @@ std::string configureWireGuard(const std::string &pars)
 
 std::string getWireGuardStatus(const std::string &pars)
 {
+    std::string deviceName;
+    deserializePars(pars, deviceName);
+    if (deviceName.empty()) {
+        deviceName = TunnelInterfaceNames::kWireGuard;
+    }
     unsigned int errorCode = 0;
     unsigned long long bytesReceived = 0, bytesTransmitted = 0;
-    WireGuardServiceState state = (WireGuardServiceState)WireGuardController::instance().getStatus(&errorCode, &bytesReceived, &bytesTransmitted);
+    WireGuardServiceState state = (WireGuardServiceState)WireGuardController::instance().getStatus(deviceName, &errorCode, &bytesReceived, &bytesTransmitted);
     return serializeResult(errorCode, state, bytesReceived, bytesTransmitted);
+}
+
+std::string startXray(const std::string &pars)
+{
+    WS_DEBUG_TRACE_SCOPE("startXray");
+    std::string outboundJson;
+    uint32_t mtu = 1420;
+    std::string instanceName;
+    uint32_t mark = 0;
+    deserializePars(pars, outboundJson, mtu, instanceName, mark);
+    if (instanceName.empty()) {
+        instanceName = TunnelInterfaceNames::kXray;
+    }
+    std::string error;
+    const bool success = XrayController::instance().start(instanceName, outboundJson, mtu, mark, error);
+    if (!success) {
+        spdlog::error("startXray failed: {}", error);
+    }
+    return serializeResult(success, error);
+}
+
+std::string stopXray(const std::string &pars)
+{
+    WS_DEBUG_TRACE_SCOPE("stopXray");
+    std::string instanceName;
+    deserializePars(pars, instanceName);
+    if (instanceName.empty()) {
+        instanceName = TunnelInterfaceNames::kXray;
+    }
+    const bool success = XrayController::instance().stop(instanceName);
+    return serializeResult(success);
+}
+
+std::string getXrayStatus(const std::string &pars)
+{
+    WS_DEBUG_TRACE_SCOPE("getXrayStatus");
+    std::string instanceName;
+    deserializePars(pars, instanceName);
+    if (instanceName.empty()) {
+        instanceName = TunnelInterfaceNames::kXray;
+    }
+    return serializeResult(XrayController::instance().isRunning(instanceName));
+}
+
+std::string resolveHopHostname(const std::string &pars)
+{
+    WS_DEBUG_TRACE_SCOPE("resolveHopHostname");
+    std::string hostname, parentIface;
+    uint32_t mark = 0;
+    deserializePars(pars, hostname, parentIface, mark);
+    std::string ip, error;
+    if (!hopdns::resolveHostA(hostname, parentIface, mark, ip, error)) {
+        spdlog::warn("resolveHopHostname failed: {}", error);
+        return serializeResult(std::string());
+    }
+    return serializeResult(ip);
 }
 
 std::string checkFirewallState(const std::string &pars)
@@ -398,6 +517,24 @@ std::string setFirewallRules(const std::string &pars)
     // and the offending allow-rule simply isn't emitted. The helper never builds a rule from
     // unvalidated client input.
     Validation::sanitizeFirewallConfig(config);
+    if (config.hops.empty() && SplitTunneling::instance().isConnected()) {
+        for (const auto &hop : SplitTunneling::instance().currentHops()) {
+            FirewallHopInfo info;
+            info.endpointIp = hop.remoteIp.isValid() ? hop.remoteIp.toString() : std::string();
+            info.interfaceName = hop.adapter.adapterName;
+            info.fwmark = hop.fwmark;
+            info.isSubTransport = hop.isSubTransport;
+            config.hops.push_back(std::move(info));
+            if (config.hops.size() >= multihop::kMaxHops) {
+                break;
+            }
+        }
+        Validation::sanitizeFirewallConfig(config);
+    }
+    if (SplitTunneling::instance().isConnected() &&
+        (SplitTunneling::instance().currentProtocol() == kCmdProtocolXray || config.hops.size() > 1)) {
+        config.blockIpv6 = true;
+    }
 
     spdlog::debug("Set firewall rules");
     return serializeResult(FirewallController::instance().enable(config));

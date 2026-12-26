@@ -35,7 +35,7 @@ LocationItem::LocationItem(const LocationID &bestLocation, const types::Location
 
 void LocationItem::setName(const QString &name)
 {
-    WS_ASSERT(location_.id.isBestLocation());
+    WS_ASSERT(location_.id.isBestLocation() || location_.id.isMultiHopLocation());
     location_.name = name;
 }
 
@@ -121,8 +121,8 @@ void LocationItem::recalcIfNeed()
 
 void LocationItem::recalcLoad()
 {
-    // doesn't make calc for CustomConfig and the best location
-    if (location_.id.isCustomConfigsLocation() || location_.id.isBestLocation()) {
+    // doesn't make calc for CustomConfig, the best location and multi-hop row
+    if (location_.id.isCustomConfigsLocation() || location_.id.isBestLocation() || location_.id.isMultiHopLocation()) {
         return;
     }
 
@@ -150,7 +150,7 @@ void LocationItem::recalcLoad()
 
 void LocationItem::recalcLowestPing()
 {
-    if (location_.id.isCustomConfigsLocation() || location_.id.isBestLocation()) {
+    if (location_.id.isCustomConfigsLocation() || location_.id.isBestLocation() || location_.id.isMultiHopLocation()) {
         return;
     }
 

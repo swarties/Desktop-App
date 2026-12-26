@@ -97,6 +97,8 @@ bool FirewallController_linux::firewallOnImpl(const QString &connectingIp, const
     config.allowLanTraffic = bAllowLanTraffic;
     config.isCustomConfig = bIsCustomConfig;
     config.vpnInterfaceName = vpnInterface_.toStdString();
+    // Custom Xray / custom-config runs keep the v1 IPv6 blocking policy armed.
+    config.blockIpv6 = bIsCustomConfig;
     // staticPorts is macOS-only; Linux ignores it.
 
     bool ret = helper_->setFirewallRules(config);

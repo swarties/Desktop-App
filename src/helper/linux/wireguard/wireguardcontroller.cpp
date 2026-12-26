@@ -1,5 +1,6 @@
 #include "wireguardcontroller.h"
 
+#include <algorithm>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -13,145 +14,162 @@
 #include "utils/log/debug_trace.h"
 #include "wireguardadapter.h"
 
-WireGuardController::WireGuardController()
+bool WireGuardController::isUsingKernelModule(bool isAmneziaWG) const
 {
-}
-
-bool WireGuardController::isUsingKernelModule() const
-{
-    // Will only use the amneziawg-go module for now.  AmneziaWG does provide a kernel module,
-    // but the user has to install it.
-    // https://github.com/amnezia-vpn/amneziawg-linux-kernel-module
-    // TODO: JDRM determine if we want to support using the AmneziaWG kernel module if it is installed.
-    // TODO: JDRM if we do, modify KernelModuleCommunicator to support communication with said module.
-
-    if (isAmneziaWG_) {
+    // Only vanilla WireGuard uses the kernel module; AmneziaWG uses amneziawg-go.
+    if (isAmneziaWG) {
         return false;
     }
-
-    // Allow use of regular WireGuard kernel module for vanilla connections.
     return !Utils::executeCommand("modprobe", {"wireguard"});
 }
 
-bool WireGuardController::start(bool isAmneziaWG, bool verboseLogging)
+bool WireGuardController::start(const std::string &deviceName, bool isAmneziaWG, bool verboseLogging)
 {
-    isAmneziaWG_ = isAmneziaWG;
-    adapter_.reset(new WireGuardAdapter(kDeviceName));
+    if (deviceName.empty()) {
+        return false;
+    }
+    auto existing = instances_.find(deviceName);
+    if (existing != instances_.end()) {
+        stop(deviceName);
+    }
 
-    if (isUsingKernelModule()) {
-        spdlog::info("Using wireguard kernel module");
-        comm_ = std::make_shared<KernelModuleCommunicator>();
+    Instance inst;
+    inst.deviceName = deviceName;
+    inst.isAmneziaWG = isAmneziaWG;
+    inst.adapter.reset(new WireGuardAdapter(deviceName));
+
+    if (isUsingKernelModule(isAmneziaWG)) {
+        spdlog::info("Using wireguard kernel module for {}", deviceName);
+        inst.comm = std::make_shared<KernelModuleCommunicator>();
     } else {
-        spdlog::info("Using amneziawg-go");
-        comm_ = std::make_shared<WireGuardGoCommunicator>();
+        spdlog::info("Using amneziawg-go for {}", deviceName);
+        inst.comm = std::make_shared<WireGuardGoCommunicator>();
     }
 
-    if (comm_->start(kDeviceName, verboseLogging)) {
-        is_initialized_ = true;
-        return true;
+    if (!inst.comm->start(deviceName, verboseLogging)) {
+        return false;
     }
-    return false;
+    inst.isInitialized = true;
+    instances_.emplace(deviceName, std::move(inst));
+    return true;
 }
 
-bool WireGuardController::stop()
+bool WireGuardController::stop(const std::string &deviceName)
 {
-    if (!is_initialized_) {
-        // Controller not initialized, but we still need to clean up (e.g., utun420 device)
-        spdlog::info("WireGuardController::stop() called when not initialized - attempting cleanup");
-
-        // Use the same logic as start() to determine which communicator to use
-        // TODO: JDRM isAmneziaWG_ won't be set here so method may make the wrong decision.
-        if (isUsingKernelModule()) {
-            return KernelModuleCommunicator::forceStop(kDeviceName);
+    const std::string name = deviceName.empty() ? std::string(TunnelInterfaceNames::kWireGuard) : deviceName;
+    auto it = instances_.find(name);
+    if (it == instances_.end()) {
+        spdlog::info("WireGuardController::stop() called for uninitialized device {} - attempting cleanup", name);
+        if (isUsingKernelModule(false)) {
+            return KernelModuleCommunicator::forceStop(name);
         }
-        return WireGuardGoCommunicator::forceStop(kDeviceName);
+        return WireGuardGoCommunicator::forceStop(name);
     }
 
     bool stopped = false;
     {
         WS_DEBUG_TRACE_SCOPE("WireGuardController::stop comm");
-        stopped = comm_->stop();
-        comm_.reset();
+        stopped = it->second.comm->stop();
+        it->second.comm.reset();
     }
     {
         WS_DEBUG_TRACE_SCOPE("WireGuardController::stop disableRouting");
-        adapter_->disableRouting();
+        if (it->second.adapter) {
+            it->second.adapter->disableRouting();
+        }
     }
-    {
-        WS_DEBUG_TRACE_SCOPE("WireGuardController::stop adapter reset");
-        adapter_.reset();
-    }
-    {
-        WS_DEBUG_TRACE_SCOPE("WireGuardController::stop drm reset");
-        drm_.reset();
-    }
-    is_initialized_ = false;
-
+    it->second.adapter.reset();
+    it->second.drm.reset();
+    instances_.erase(it);
     return stopped;
 }
 
-bool WireGuardController::configure(const std::string &clientPrivateKey, const std::string &peerPublicKey, const std::string &peerPresharedKey,
-                                    const std::string &peerEndpoint, const std::vector<std::string> &allowedIps, uint32_t fwmark, uint16_t listenPort,
-                                    const AmneziawgConfig &amneziawgConfig, const std::string &persistentKeepalive,
-                                    bool disconnectOnStaleHandshake)
+bool WireGuardController::stopAll()
 {
-    return is_initialized_
-        && comm_->configure(clientPrivateKey,
-                            peerPublicKey,
-                            peerPresharedKey,
-                            peerEndpoint,
-                            allowedIps,
-                            fwmark,
-                            listenPort,
-                            amneziawgConfig, persistentKeepalive, disconnectOnStaleHandshake);
+    std::vector<std::string> names;
+    for (const auto &entry : instances_) {
+        names.push_back(entry.first);
+    }
+    for (const auto &name : names) {
+        stop(name);
+    }
+    return true;
 }
 
-unsigned long WireGuardController::getStatus(
-    unsigned int *errorCode,
-    unsigned long long *bytesReceived,
-    unsigned long long *bytesTransmitted) const
+bool WireGuardController::configure(const std::string &deviceName, const std::string &clientPrivateKey,
+                                    const std::string &peerPublicKey, const std::string &peerPresharedKey,
+                                    const std::string &peerEndpoint, const std::vector<std::string> &allowedIps,
+                                    uint32_t fwmark, uint16_t listenPort, const AmneziawgConfig &amneziawgConfig,
+                                    const std::string &persistentKeepalive, bool disconnectOnStaleHandshake)
 {
-    if (!is_initialized_)
+    auto it = instances_.find(deviceName);
+    return it != instances_.end() && it->second.isInitialized && it->second.comm &&
+           it->second.comm->configure(clientPrivateKey, peerPublicKey, peerPresharedKey, peerEndpoint,
+                                      allowedIps, fwmark, listenPort, amneziawgConfig, persistentKeepalive,
+                                      disconnectOnStaleHandshake);
+}
+
+unsigned long WireGuardController::getStatus(const std::string &deviceName, unsigned int *errorCode,
+                                             unsigned long long *bytesReceived,
+                                             unsigned long long *bytesTransmitted) const
+{
+    auto it = instances_.find(deviceName);
+    if (it == instances_.end() || !it->second.isInitialized || !it->second.comm) {
         return kWgStateNone;
-    return comm_->getStatus(errorCode, bytesReceived, bytesTransmitted);
+    }
+    return it->second.comm->getStatus(errorCode, bytesReceived, bytesTransmitted);
 }
 
-
-bool WireGuardController::configureAdapter(const std::string &ipAddress, const std::string &dnsAddressList, const std::string &dnsScriptName,
-                                           const std::vector<std::string> &allowedIps, uint32_t fwmark, uint32_t routingTable,
-                                           const std::string &peerEndpoint)
+bool WireGuardController::configureAdapter(const std::string &deviceName, const std::string &ipAddress,
+                                           const std::string &dnsAddressList, const std::string &dnsScriptName,
+                                           const std::vector<std::string> &allowedIps, uint32_t fwmark,
+                                           uint32_t routingTable, const std::string &peerEndpoint)
 {
     UNUSED(dnsScriptName);
     UNUSED(dnsAddressList);
+    spdlog::debug("DNS ({}): \"{}\"", deviceName, dnsAddressList);
 
-    spdlog::debug("DNS: \"{}\"", dnsAddressList);
-
-    if (!is_initialized_ || !adapter_.get())
-        return false;
-    if (!adapter_->setIpAddress(ipAddress)) {
+    auto it = instances_.find(deviceName);
+    if (it == instances_.end() || !it->second.isInitialized || !it->second.adapter) {
         return false;
     }
-    adapter_->addDnsServerRoutes(dnsAddressList, allowedIps, peerEndpoint);
-    const bool success = adapter_->setDnsServers(dnsAddressList, dnsScriptName)
-           && adapter_->enableRouting(allowedIps, fwmark, routingTable);
-    adapter_->removeDnsServerRoutes();
+    WireGuardAdapter &adapter = *it->second.adapter;
+    if (!adapter.setIpAddress(ipAddress)) {
+        return false;
+    }
+    adapter.addDnsServerRoutes(dnsAddressList, allowedIps, peerEndpoint);
+    const bool success = adapter.setDnsServers(dnsAddressList, dnsScriptName) &&
+                         adapter.enableRouting(allowedIps, fwmark, routingTable);
+    adapter.removeDnsServerRoutes();
     return success;
 }
 
-std::string WireGuardController::getAdapterName() const
+std::string WireGuardController::getAdapterName(const std::string &deviceName) const
 {
-    if (!is_initialized_ || !adapter_.get())
+    auto it = instances_.find(deviceName);
+    if (it == instances_.end() || !it->second.isInitialized || !it->second.adapter) {
         return "";
-    return adapter_->getName();
+    }
+    return it->second.adapter->getName();
 }
 
-bool WireGuardController::configureDefaultRouteMonitor(const std::string &peerEndpoint)
+bool WireGuardController::configureDefaultRouteMonitor(const std::string &deviceName,
+                                                       const std::string &peerEndpoint)
 {
-    if (!is_initialized_ || !adapter_.get())
+    auto it = instances_.find(deviceName);
+    if (it == instances_.end() || !it->second.isInitialized || !it->second.adapter) {
         return false;
-    if (!drm_)
-        drm_.reset(new DefaultRouteMonitor());
-    return drm_->start(peerEndpoint);
+    }
+    if (!it->second.drm) {
+        it->second.drm.reset(new DefaultRouteMonitor());
+    }
+    return it->second.drm->start(peerEndpoint);
+}
+
+bool WireGuardController::isInitialized(const std::string &deviceName) const
+{
+    auto it = instances_.find(deviceName);
+    return it != instances_.end() && it->second.isInitialized;
 }
 
 // static
@@ -168,12 +186,7 @@ WireGuardController::splitAndDeduplicateAllowedIps(const std::string &allowedIps
 // static
 uint32_t WireGuardController::getRoutingTable()
 {
-    // Pick an available routing-table id for the WG policy-routing rules. The fwmark is a
-    // separate, fixed value (marks::kWireGuardFwMark); only the table id may vary, so this
-    // probes table availability and never affects the mark.
-    uint32_t table = marks::kInitialRoutingTableId;   // initial default (taken from wireguard tools sources)
-
-    // check for the routing table busy
+    uint32_t table = marks::kInitialRoutingTableId;
     while (true)
     {
         std::vector<std::string> args;
@@ -185,18 +198,12 @@ uint32_t WireGuardController::getRoutingTable()
 
         std::string outputIp4, outputIp6;
         Utils::executeCommand("ip", args, &outputIp4, false);
-        // check the same for ipv6
         args[0] = "-6";
         Utils::executeCommand("ip", args, &outputIp6, false);
-        if (outputIp4.empty() && outputIp6.empty())
-        {
+        if (outputIp4.empty() && outputIp6.empty()) {
             break;
         }
-        else
-        {
-            table++;
-        }
+        table++;
     }
-
     return table;
 }

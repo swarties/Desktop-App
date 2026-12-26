@@ -22,6 +22,7 @@ public:
     void updateScaling() override;
 
     void setIsExternalConfigMode(bool isExternalConfigMode);
+    void selectTab(LOCATION_TAB tab);
 
     bool handleKeyPressEvent(QKeyEvent *event);
     void dismiss();
@@ -39,6 +40,7 @@ private slots:
     void onConfiguredLocationsClicked();
     void onStaticIpsLocationsClicked();
     void onFavoriteLocationsClicked();
+    void onMultiHopLocationsClicked();
     void onSearchLocationsClicked();
     void onSearchCancelClicked();
 
@@ -53,6 +55,7 @@ private:
     IconButton *configuredLocations_;
     IconButton *staticIpsLocations_;
     IconButton *favoriteLocations_;
+    IconButton *multiHopLocations_;
     IconButton *searchLocations_;
     IconButton *searchCancel_;
     CommonWidgets::CustomMenuLineEdit *searchLineEdit_;

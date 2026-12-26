@@ -94,6 +94,10 @@ public:
     bool firewallOff();
 
     void connectClick(const LocationID &locationId, const types::ConnectionSettings &connectionSettings, const QPair<QString, QString> &pinnedNode = QPair<QString, QString>());
+    // Empty or single-location = legacy single-hop. Two or more locations form an ordered chain.
+    // protocols is aligned with chain; -1 means use the global connection settings for that hop.
+    void setMultiHopChain(const QVector<LocationID> &chain, const QVector<int> &protocols = QVector<int>());
+    void setMultiHopActive(bool active);
     void disconnectClick(DISCONNECT_REASON reason);
 
     bool isBlockConnect() const;
@@ -119,6 +123,7 @@ public:
     QString getSharingCaption();
 
     void applicationActivated();
+    void resendLocations();
 
     void detectAppropriatePacketSize();
     void setSplitTunnelingSettings(bool isActive, bool isExclude, const QStringList &files,
@@ -266,6 +271,7 @@ private slots:
     void onMyIpManagerIpChanged(const QString &ip, bool isFromDisconnectedState);
 
     void onConnectionManagerConnected();
+    void onConnectionManagerMultiHopProgress();
     void onConnectionManagerDisconnected(DISCONNECT_REASON reason);
     void onConnectionManagerReconnecting();
     void onConnectionManagerError(ConnectError err, const CurrentConnectionDescr &descr, const QString &errorDetail);
@@ -407,6 +413,9 @@ private:
 
     LocationID locationId_;
     QString locationName_;
+    QVector<LocationID> multiHopChain_;
+    QVector<int> multiHopProtocols_;
+    bool multiHopActive_ = false;
 
     types::Protocol lastConnectingProtocol_;
     QString lastConnectingHostname_;

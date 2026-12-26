@@ -13,6 +13,7 @@ public:
     IItemCacheData *createCacheData(const QModelIndex &index) const override;
     void updateCacheData(const QModelIndex &index, IItemCacheData *cacheData) const override;
     bool isForbiddenCursor(const QModelIndex &index) const override;
+    void setCustomConfigActionsEnabled(bool enabled) { showCustomConfigActions_ = enabled; }
 
     int isInClickableArea(const ItemStyleOption &option, const QModelIndex &index, const QPoint &point) const override;
     int isInTooltipArea(const ItemStyleOption &option, const QModelIndex &index, const QPoint &point, const IItemCacheData *cacheData) const override;
@@ -23,9 +24,13 @@ public:
 private:
     const int kCityItemMaxWidth = 202;
     const int kCityCaptionMaxWidth = 102;
+    const int kCustomConfigMaxWidth = 170;
+    bool showCustomConfigActions_ = false;
 
     QString pingIconNameString(int connectionSpeedIndex) const;
     QRect customConfigErrorRect(const QRect &itemRect) const;
+    QRect customConfigRenameRect(const QRect &itemRect) const;
+    QRect customConfigDeleteRect(const QRect &itemRect) const;
     QRect captionRect(const QRect &itemRect, const IItemCacheData *cacheData) const;
     QRect nicknameRect(const QRect &itemRect, const IItemCacheData *cacheData) const;
 };

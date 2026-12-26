@@ -99,6 +99,38 @@ if(IS_BUILD_TESTS)
     ws_add_test(installerverifier)
     set_tests_properties(installerverifier PROPERTIES SKIP_RETURN_CODE 77)
 
+    add_executable(xrayconfig.test
+        xrayconfig.test.cpp
+        ../xray/xrayconfig.cpp
+    )
+    target_include_directories(xrayconfig.test PRIVATE
+        ../xray
+    )
+    target_link_libraries(xrayconfig.test PRIVATE rapidjson)
+    set_target_properties(xrayconfig.test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    ws_add_test(xrayconfig)
+
+    add_executable(multihop_policy.test
+        multihop_policy.test.cpp
+        ../routes_manager/multihop_policy.cpp
+        ../../../client/client-common/types/ipaddress.cpp
+    )
+    target_compile_definitions(multihop_policy.test PRIVATE
+        WS_PRODUCT_NAME="${WS_PRODUCT_NAME}"
+        WS_PRODUCT_NAME_LOWER="${WS_PRODUCT_NAME_LOWER}"
+        WS_PRODUCT_NAME_UPPER="${WS_PRODUCT_NAME_UPPER}"
+    )
+    target_include_directories(multihop_policy.test PRIVATE
+        ../routes_manager
+        ../../../client/client-common
+    )
+    target_link_libraries(multihop_policy.test PRIVATE
+        Boost::serialization
+        spdlog::spdlog
+    )
+    set_target_properties(multihop_policy.test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    ws_add_test(multihop_policy)
+
     # Reads the integration's NetworkManager drop-in from the installer tree; skips if it ships none.
     add_executable(tunnelinterfacenames.test tunnelinterfacenames.test.cpp)
     target_compile_definitions(tunnelinterfacenames.test PRIVATE

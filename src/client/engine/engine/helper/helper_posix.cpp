@@ -30,7 +30,7 @@ void Helper_posix::setSplitTunnelingSettings(bool isActive, bool isExclude, bool
                 toStdVector(files), toStdVector(ips), toStdVector(hosts));
 }
 
-bool Helper_posix::sendConnectStatus(bool isConnected, bool isTerminateSocket, bool isKeepLocalSocket, const AdapterGatewayInfo &defaultAdapter, const AdapterGatewayInfo &vpnAdapter, const QString &connectedIp, const types::Protocol &protocol, const QStringList &dnsWhitelistIps)
+bool Helper_posix::sendConnectStatus(bool isConnected, bool isTerminateSocket, bool isKeepLocalSocket, const AdapterGatewayInfo &defaultAdapter, const AdapterGatewayInfo &vpnAdapter, const QString &connectedIp, const types::Protocol &protocol, const QStringList &dnsWhitelistIps, const std::vector<HOP_ADAPTER_INFO> &hops)
 {
     auto fillAdapterInfo = [](const AdapterGatewayInfo &a, ADAPTER_GATEWAY_INFO &out) {
         out.adapterName   = a.adapterName().toStdString();
@@ -57,6 +57,8 @@ bool Helper_posix::sendConnectStatus(bool isConnected, bool isTerminateSocket, b
             cmdProtocol = kCmdProtocolWireGuard;
         else if (protocol.isOpenVpnProtocol())
             cmdProtocol = kCmdProtocolOpenvpn;
+        else if (protocol.isXrayProtocol())
+            cmdProtocol = kCmdProtocolXray;
         else
             WS_ASSERT(false);
 
@@ -64,10 +66,26 @@ bool Helper_posix::sendConnectStatus(bool isConnected, bool isTerminateSocket, b
     }
 
     fillAdapterInfo(defaultAdapter, defaultAdapterInfo);
-    // dnsWhitelistIps is appended last so that an older helper (which stops after remoteIp) simply
-    // ignores the trailing bytes, keeping the wire format backward compatible.
+    std::vector<HOP_ADAPTER_INFO> hopList = hops;
+    if (isConnected && hopList.empty()) {
+        HOP_ADAPTER_INFO hop;
+        hop.adapter = vpnAdapterInfo;
+        hop.remoteIp = types::IpAddress(connectedIp.toStdString());
+        hop.protocol = cmdProtocol;
+        hop.isSubTransport = protocol.isStunnelOrWStunnelProtocol();
+        hop.role = HopRole::Single;
+        switch (cmdProtocol) {
+            case kCmdProtocolWireGuard: hop.fwmark = 51820; break;
+            case kCmdProtocolOpenvpn:
+            case kCmdProtocolStunnelOrWstunnel: hop.fwmark = 20310; break;
+            case kCmdProtocolXray: hop.fwmark = 20320; break;
+            default: hop.fwmark = 0; break;
+        }
+        hopList.push_back(hop);
+    }
+    // New trailing fields are ignored by older helpers that stop after the fields they know.
     auto result = sendCommand(HelperCommand::sendConnectStatus, isConnected, cmdProtocol, defaultAdapterInfo, vpnAdapterInfo,
-                types::IpAddress(connectedIp.toStdString()), vpnAdapter.remoteIp(), toStdVector(dnsWhitelistIps));
+                types::IpAddress(connectedIp.toStdString()), vpnAdapter.remoteIp(), toStdVector(dnsWhitelistIps), hopList);
     bool success = false;
     deserializeAnswer(result, success);
     return success;
@@ -78,7 +96,9 @@ void Helper_posix::changeMtu(const QString &adapter, int mtu)
     sendCommand(HelperCommand::changeMtu, adapter.toStdString(), mtu);
 }
 
-bool Helper_posix::executeOpenVPN(const QString &config, const QString &httpProxy, unsigned int httpPort, const QString &socksProxy, unsigned int socksPort, QString &outDetail)
+bool Helper_posix::executeOpenVPN(const QString &config, const QString &httpProxy, unsigned int httpPort,
+                                  const QString &socksProxy, unsigned int socksPort, QString &outDetail,
+                                  const QString &instanceName, uint32_t fwmark)
 {
     outDetail.clear();
     CmdDnsManager dnsManager;
@@ -97,7 +117,8 @@ bool Helper_posix::executeOpenVPN(const QString &config, const QString &httpProx
     }
 #endif
     auto result = sendCommand(HelperCommand::executeOpenVPN, config.toStdString(), httpProxy.toStdString(), httpPort,
-                              socksProxy.toStdString(), socksPort, dnsManager);
+                              socksProxy.toStdString(), socksPort, dnsManager,
+                              instanceName.toStdString(), fwmark);
     bool success = false;
     std::string detail;
     deserializeAnswer(result, success, detail);
@@ -113,28 +134,33 @@ bool Helper_posix::executeTaskKill(CmdKillTarget target)
     return success;
 }
 
-bool Helper_posix::startWireGuard(bool isAmneziaWG)
+bool Helper_posix::startWireGuard(bool isAmneziaWG, const QString &instanceName)
 {
     // At this point in time, the macOS helper treats vanilla WG and AmneziaWG connections the same.
 #if defined(Q_OS_LINUX)
-    auto result = sendCommand(HelperCommand::startWireGuard, isAmneziaWG, ExtraConfig::instance().getWireGuardVerboseLogging());
+    auto result = sendCommand(HelperCommand::startWireGuard, isAmneziaWG,
+                              ExtraConfig::instance().getWireGuardVerboseLogging(),
+                              instanceName.toStdString());
 #else
-    auto result = sendCommand(HelperCommand::startWireGuard, ExtraConfig::instance().getWireGuardVerboseLogging());
+    auto result = sendCommand(HelperCommand::startWireGuard,
+                              ExtraConfig::instance().getWireGuardVerboseLogging(),
+                              instanceName.toStdString());
 #endif
     bool success = false;
     deserializeAnswer(result, success);
     return success;
 }
 
-bool Helper_posix::stopWireGuard()
+bool Helper_posix::stopWireGuard(const QString &instanceName)
 {
-    auto result = sendCommand(HelperCommand::stopWireGuard);
+    auto result = sendCommand(HelperCommand::stopWireGuard, instanceName.toStdString());
     bool success = false;
     deserializeAnswer(result, success);
     return success;
 }
 
-bool Helper_posix::configureWireGuard(const WireGuardConfig &config)
+bool Helper_posix::configureWireGuard(const WireGuardConfig &config, const QString &instanceName,
+                                      uint32_t fwmark)
 {
     if (!config.hasValidAmneziawgParams()) {
         return false;
@@ -168,20 +194,21 @@ bool Helper_posix::configureWireGuard(const WireGuardConfig &config)
 
     auto result = sendCommand(HelperCommand::configureWireGuard, clientPrivateKey, clientIpAddress, clientDnsAddressList,
                               peerPublicKey, peerPresharedKey, peerEndpoint, allowedIps, listenPort, dnsManager, amneziawgConfig,
-                              config.peerPersistentKeepalive().toStdString(), config.disconnectOnStaleHandshake());
+                              config.peerPersistentKeepalive().toStdString(), config.disconnectOnStaleHandshake(),
+                              instanceName.toStdString(), fwmark);
     bool success = false;
     deserializeAnswer(result, success);
     return success;
 }
 
-bool Helper_posix::getWireGuardStatus(types::WireGuardStatus *status)
+bool Helper_posix::getWireGuardStatus(types::WireGuardStatus *status, const QString &instanceName)
 {
     if (status) {
         status->state = types::WireGuardState::NONE;
         status->errorCode = 0;
         status->bytesReceived = status->bytesTransmitted = 0;
     }
-    auto result = sendCommand(HelperCommand::getWireGuardStatus);
+    auto result = sendCommand(HelperCommand::getWireGuardStatus, instanceName.toStdString());
 
     unsigned int errorCode = 0;
     WireGuardServiceState state = kWgStateNone;
@@ -213,6 +240,48 @@ bool Helper_posix::getWireGuardStatus(types::WireGuardStatus *status)
         break;
     }
     return true;
+}
+
+bool Helper_posix::startXray(const QString &outboundJson, int mtu, QString &outDetail,
+                             const QString &instanceName, uint32_t mark)
+{
+    outDetail.clear();
+    auto result = sendCommand(HelperCommand::startXray, outboundJson.toStdString(),
+                              static_cast<uint32_t>(mtu > 0 ? mtu : 1420),
+                              instanceName.toStdString(), mark);
+    bool success = false;
+    std::string detail;
+    deserializeAnswer(result, success, detail);
+    outDetail = QString::fromStdString(detail);
+    return success;
+}
+
+bool Helper_posix::stopXray(const QString &instanceName)
+{
+    auto result = sendCommand(HelperCommand::stopXray, instanceName.toStdString());
+    bool success = false;
+    deserializeAnswer(result, success);
+    return success;
+}
+
+bool Helper_posix::getXrayStatus(bool &running, const QString &instanceName)
+{
+    auto result = sendCommand(HelperCommand::getXrayStatus, instanceName.toStdString());
+    bool status = false;
+    deserializeAnswer(result, status);
+    running = status;
+    return true;
+}
+
+bool Helper_posix::resolveHopHostname(const QString &hostname, const QString &parentIface, uint32_t mark, QString &ipOut)
+{
+    ipOut.clear();
+    auto result = sendCommand(HelperCommand::resolveHopHostname, hostname.toStdString(),
+                              parentIface.toStdString(), mark);
+    std::string ip;
+    deserializeAnswer(result, ip);
+    ipOut = QString::fromStdString(ip);
+    return !ipOut.isEmpty();
 }
 
 bool Helper_posix::startCtrld(const QString &upstream1, const QString &upstream2, const QStringList &domains, bool isCreateLog)

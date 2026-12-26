@@ -1,0 +1,57 @@
+name: Linux build and tests
+
+on:
+  push:
+    branches:
+      - feature/xray-multihop-clean
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build git curl patchelf libpam0g-dev \
+            software-properties-common libgl1-mesa-dev fakeroot python3-pip python3-venv \
+            zip unzip libnl-genl-3-dev pkg-config libcap-ng-dev libnftables-dev wget \
+            autoconf libtool libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
+            libxext-dev libxfixes-dev libxi-dev libxrender-dev libxcb1-dev libxcb-cursor-dev \
+            libxcb-glx0-dev libxcb-keysyms1-dev libxcb-image0-dev libxcb-shm0-dev \
+            libxcb-icccm4-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb-shape0-dev \
+            libxcb-randr0-dev libxcb-render-util0-dev libxcb-util-dev libxcb-xinerama0-dev \
+            libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libacl1-dev
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -r tools/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Set up vcpkg
+        env:
+          VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+        run: |
+          git clone --depth 1 https://github.com/Windscribe/ws-vcpkg-registry.git "$RUNNER_TEMP/ws-vcpkg-registry"
+          bash "$RUNNER_TEMP/ws-vcpkg-registry/install-vcpkg/vcpkg_install.sh" "$VCPKG_ROOT"
+
+      - name: Build and fetch pinned Xray
+        working-directory: tools
+        env:
+          VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+        run: ./build_all --dev-mode --build-tests
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure

@@ -141,6 +141,7 @@ private slots:
     void testReconnectionCapExpiryDuringRestWait();
     void testHostnamesResolvedNodeErrorFailsAttempt();
     void testLateHostnamesResolvedIgnored();
+    void testDuplicateHostnamesResolvedDuringPrepareIgnored();
     void testSleepDuringReconnecting();
     void testPrivKeyPasswordFlow();
     void testWakeDuringUserStoppingStaysStopped();

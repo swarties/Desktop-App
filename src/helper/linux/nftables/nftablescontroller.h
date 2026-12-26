@@ -56,9 +56,16 @@ inline std::string rule(const std::string &chain, const std::string &expr)
 // replaces the mark, and in its own chain, so it holds with the firewall off.
 inline std::string dropOpenVpnLoop()
 {
-    return addTable() + ensureChain("ovpn_out", "type filter hook output priority -160;")
-         + rule("ovpn_out", std::string("oifname \"") + TunnelInterfaceNames::kOpenVpn + "\" meta mark "
-                + std::to_string(marks::kOpenVpnFwMark) + " drop");
+    // Single-hop uses tun420/kOpenVpnFwMark; multi-hop OpenVPN instances use tun420+i and
+    // kOpenVpnFwMark+i (matching multiHopInterfaceName/multiHopFwmark, up to 8 hops).
+    constexpr int kOpenVpnHopSlots = 8;
+    std::string s = addTable() + ensureChain("ovpn_out", "type filter hook output priority -160;");
+    for (int hop = 0; hop < kOpenVpnHopSlots; ++hop) {
+        const std::string iface = std::string("tun") + std::to_string(420 + hop);
+        const uint32_t mark = marks::kOpenVpnFwMark + static_cast<uint32_t>(hop);
+        s += rule("ovpn_out", "oifname \"" + iface + "\" meta mark " + std::to_string(mark) + " drop");
+    }
+    return s;
 }
 
 // The private/LAN + multicast (v4) carve-out shared verbatim by the runtime firewall

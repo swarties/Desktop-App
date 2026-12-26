@@ -164,6 +164,29 @@ LocationID LocationsModelManager::findLocationByFilter(const QString &strFilter)
         int ind = Utils::generateIntegerRandom(0, cmiFoundNickname.length()-1);
         return cmiFoundNickname[ind];
     }
+
+    // Local custom configs are not in the API list; allow CLI/IPC selection by display name,
+    // nickname/host, or filename (e.g. "homelab", "vpn.example.com", "homelab.vless").
+    for (int i = 0, rowCount = locationsModel_->rowCount(); i < rowCount; ++i) {
+        QModelIndex mi = locationsModel_->index(i, 0);
+        LocationID lid = qvariant_cast<LocationID>(mi.data(kLocationId));
+        if (!lid.isCustomConfigsLocation() || !lid.isTopLevelLocation()) {
+            continue;
+        }
+        for (int c = 0, citiesCount = locationsModel_->rowCount(mi); c < citiesCount; ++c) {
+            const QModelIndex cityMi = locationsModel_->index(c, 0, mi);
+            const LocationID cityId = qvariant_cast<LocationID>(cityMi.data(kLocationId));
+            if (!cityId.isValid() || !cityMi.data(kIsCustomConfigCorrect).toBool() ||
+                cityMi.data(kIsDisabled).toBool()) {
+                continue;
+            }
+            if (cityMi.data(kName).toString().compare(strFilter, Qt::CaseInsensitive) == 0 ||
+                cityMi.data(kNick).toString().compare(strFilter, Qt::CaseInsensitive) == 0 ||
+                cityId.city().compare(strFilter, Qt::CaseInsensitive) == 0) {
+                return cityId;
+            }
+        }
+    }
     return LocationID();
 }
 
@@ -297,6 +320,11 @@ void LocationsModelManager::setRenamedLocations(const QJsonObject &obj)
 void LocationsModelManager::resetRenamedLocations()
 {
     locationsModel_->resetRenamedLocations();
+}
+
+void LocationsModelManager::forgetCustomConfigRename(const QString &filename)
+{
+    locationsModel_->forgetCustomConfigRename(filename);
 }
 
 } //namespace gui_locations

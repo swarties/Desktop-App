@@ -216,6 +216,10 @@ See `build_all --help` for other build options.
 
 The application installs to `/opt/windscribe`.
 
+### Xray custom configs and multi-hop (Linux fork features)
+
+Linux builds bundle Xray-core 26.11.9 as `windscribexray`; `tools/build_all` downloads and verifies the pinned binary automatically. See [docs/linux-xray-multihop.md](docs/linux-xray-multihop.md) for scope, build/test commands, offline overrides, and non-Linux behavior.
+
 ### Logs
 - Client app and location pings: `~/.local/share/Windscribe/Windscribe2`
 - Helper: `/var/log/windscribe/helper_log.txt`

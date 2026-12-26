@@ -44,6 +44,7 @@
 #include "version/appversion.h"
 #include "version/ws_version.h"
 #include "wireguardconfig/getwireguardconfig.h"
+#include "../../../helper/common/helper_commands.h"
 
 #ifdef Q_OS_WIN
     #include <Objbase.h>
@@ -360,6 +361,31 @@ bool Engine::firewallOff()
     return true;
 }
 
+void Engine::setMultiHopChain(const QVector<LocationID> &chain, const QVector<int> &protocols)
+{
+    QMutexLocker locker(&mutex_);
+#if defined(Q_OS_LINUX)
+    multiHopChain_ = chain;
+    multiHopProtocols_ = protocols;
+#else
+    Q_UNUSED(chain);
+    Q_UNUSED(protocols);
+    multiHopChain_.clear();
+    multiHopProtocols_.clear();
+#endif
+}
+
+void Engine::setMultiHopActive(bool active)
+{
+    QMutexLocker locker(&mutex_);
+#if defined(Q_OS_LINUX)
+    multiHopActive_ = active;
+#else
+    Q_UNUSED(active);
+    multiHopActive_ = false;
+#endif
+}
+
 void Engine::connectClick(const LocationID &locationId, const types::ConnectionSettings &connectionSettings, const QPair<QString, QString> &pinnedNode)
 {
     QMutexLocker locker(&mutex_);
@@ -524,6 +550,15 @@ QString Engine::getSharingCaption()
     {
         return "";
     }
+}
+
+void Engine::resendLocations()
+{
+    QMetaObject::invokeMethod(this, [this]() {
+        if (locationsModel_) {
+            locationsModel_->resendLocations();
+        }
+    }, Qt::QueuedConnection);
 }
 
 void Engine::applicationActivated()
@@ -727,6 +762,7 @@ void Engine::initPart2()
     connect(connectionManager_, &ConnectionManager::errorDuringConnection, this, &Engine::onConnectionManagerError);
     connect(connectionManager_, &ConnectionManager::statisticsUpdated, this, &Engine::onConnectionManagerStatisticsUpdated);
     connect(connectionManager_, &ConnectionManager::interfaceUpdated, this, &Engine::onConnectionManagerInterfaceUpdated);
+    connect(connectionManager_, &ConnectionManager::multiHopProgress, this, &Engine::onConnectionManagerMultiHopProgress);
     connect(connectionManager_, &ConnectionManager::testTunnelResult, this, &Engine::onConnectionManagerTestTunnelResult);
     connect(connectionManager_, &ConnectionManager::connectingToHostname, this, &Engine::onConnectionManagerConnectingToHostname);
     connect(connectionManager_, &ConnectionManager::protocolPortChanged, this, &Engine::onConnectionManagerProtocolPortChanged);
@@ -773,8 +809,8 @@ void Engine::initPart2()
     connect(emergencyConnectionManager_, &ConnectionManager::errorDuringConnection, this, &Engine::onEmergencyConnectionError);
 
     customConfigs_ = new customconfigs::CustomConfigs(this);
-    customConfigs_->changeDir(engineSettings_.customOvpnConfigsPath());
     connect(customConfigs_, &customconfigs::CustomConfigs::changed, this, &Engine::onCustomConfigsChanged);
+    customConfigs_->changeDir(engineSettings_.customOvpnConfigsPath());
 
     downloadHelper_ = new DownloadHelper(this, Utils::getPlatformName());
     connect(downloadHelper_, &DownloadHelper::finished, this, &Engine::onDownloadHelperFinished);
@@ -1550,10 +1586,59 @@ void Engine::onConnectionManagerConnected()
                                << "; IpStack mode:" << enumToString(engineSettings_.ipStackEgress());
     }
 
+#if defined(Q_OS_WIN)
     bool result = helper_->sendConnectStatus(true, engineSettings_.isTerminateSockets(), engineSettings_.isAllowLanTraffic(),
                                              connectionManager_->getDefaultAdapterInfo(), connectionManager_->getVpnAdapterInfo(),
                                              connectionManager_->getLastConnectedIp(), lastConnectingProtocol_,
                                              dnsConfigurator_->dnsWhitelistIps());
+#else
+    auto toHelperAdapter = [](const AdapterGatewayInfo &a) {
+        ADAPTER_GATEWAY_INFO out;
+        out.adapterName = a.adapterName().toStdString();
+        out.adapterNameV6 = a.adapterNameV6().toStdString();
+        out.adapterIp = a.adapterIpV4();
+        out.adapterIpV6 = a.adapterIpV6();
+        out.gatewayIp = a.gatewayV4();
+        out.gatewayIpV6 = a.gatewayV6();
+        out.ifIndex = a.ifIndex();
+        for (const auto &ip : a.dnsServers()) {
+            out.dnsServers.push_back(ip);
+        }
+        return out;
+    };
+    auto toCmdProtocol = [](const types::Protocol &p) {
+        if (p.isStunnelOrWStunnelProtocol()) return kCmdProtocolStunnelOrWstunnel;
+        if (p.isIkev2Protocol()) return kCmdProtocolIkev2;
+        if (p.isWireGuardProtocol()) return kCmdProtocolWireGuard;
+        if (p.isXrayProtocol()) return kCmdProtocolXray;
+        if (p.isOpenVpnProtocol()) return kCmdProtocolOpenvpn;
+        return kCmdProtocolOpenvpn;
+    };
+    auto toHopRole = [](types::ChainRole r) {
+        switch (r) {
+        case types::ChainRole::Entry: return HopRole::Entry;
+        case types::ChainRole::Buffer: return HopRole::Buffer;
+        case types::ChainRole::Exit: return HopRole::Exit;
+        case types::ChainRole::Single:
+        default: return HopRole::Single;
+        }
+    };
+    std::vector<HOP_ADAPTER_INFO> hopList;
+    for (const ConnectedHop &h : connectionManager_->getConnectedHops()) {
+        HOP_ADAPTER_INFO out;
+        out.adapter = toHelperAdapter(h.adapter);
+        out.remoteIp = types::IpAddress(h.connectedIp.toStdString());
+        out.protocol = toCmdProtocol(h.descr.protocol);
+        out.isSubTransport = h.descr.protocol.isStunnelOrWStunnelProtocol();
+        out.role = toHopRole(h.role);
+        out.fwmark = h.descr.fwmark;
+        hopList.push_back(out);
+    }
+    bool result = helper_->sendConnectStatus(true, engineSettings_.isTerminateSockets(), engineSettings_.isAllowLanTraffic(),
+                                             connectionManager_->getDefaultAdapterInfo(), connectionManager_->getVpnAdapterInfo(),
+                                             connectionManager_->getLastConnectedIp(), lastConnectingProtocol_,
+                                             dnsConfigurator_->dnsWhitelistIps(), hopList);
+#endif
     if (!result) {
         emit splitTunnelingStartFailed();
     }
@@ -1816,12 +1901,79 @@ void Engine::onConnectionManagerStatisticsUpdated(quint64 bytesIn, quint64 bytes
 
 void Engine::onConnectionManagerInterfaceUpdated(const QString &interfaceName)
 {
-#if defined (Q_OS_MACOS) || defined(Q_OS_LINUX)
+#if defined (Q_OS_MACOS) || defined (Q_OS_LINUX)
     firewallController_->setVpnInterface_posix(interfaceName);
     updateFirewallSettings();
 #else
     Q_UNUSED(interfaceName);
 #endif
+}
+
+void Engine::onConnectionManagerMultiHopProgress()
+{
+    const QVector<ConnectedHop> hops = connectionManager_->getConnectedHops();
+    if (hops.isEmpty()) {
+        return;
+    }
+
+    auto toHelperAdapter = [](const AdapterGatewayInfo &a) {
+        ADAPTER_GATEWAY_INFO out;
+        out.adapterName = a.adapterName().toStdString();
+        out.adapterNameV6 = a.adapterNameV6().toStdString();
+        out.adapterIp = a.adapterIpV4();
+        out.adapterIpV6 = a.adapterIpV6();
+        out.gatewayIp = a.gatewayV4();
+        out.gatewayIpV6 = a.gatewayV6();
+        out.ifIndex = a.ifIndex();
+        for (const auto &ip : a.dnsServers()) {
+            out.dnsServers.push_back(ip);
+        }
+        return out;
+    };
+    auto toCmdProtocol = [](const types::Protocol &p) {
+        if (p.isStunnelOrWStunnelProtocol()) return kCmdProtocolStunnelOrWstunnel;
+        if (p.isIkev2Protocol()) return kCmdProtocolIkev2;
+        if (p.isWireGuardProtocol()) return kCmdProtocolWireGuard;
+        if (p.isXrayProtocol()) return kCmdProtocolXray;
+        if (p.isOpenVpnProtocol()) return kCmdProtocolOpenvpn;
+        return kCmdProtocolOpenvpn;
+    };
+    auto toHopRole = [](types::ChainRole r) {
+        switch (r) {
+        case types::ChainRole::Entry: return HopRole::Entry;
+        case types::ChainRole::Buffer: return HopRole::Buffer;
+        case types::ChainRole::Exit: return HopRole::Exit;
+        case types::ChainRole::Single:
+        default: return HopRole::Single;
+        }
+    };
+
+    std::vector<HOP_ADAPTER_INFO> hopList;
+    for (const ConnectedHop &h : hops) {
+        HOP_ADAPTER_INFO out;
+        out.adapter = toHelperAdapter(h.adapter);
+        out.remoteIp = types::IpAddress(h.connectedIp.toStdString());
+        out.protocol = toCmdProtocol(h.descr.protocol);
+        out.isSubTransport = h.descr.protocol.isStunnelOrWStunnelProtocol();
+        out.role = toHopRole(h.role);
+        out.fwmark = h.descr.fwmark;
+        hopList.push_back(out);
+    }
+
+    const ConnectedHop &last = hops.last();
+    const bool result = helper_->sendConnectStatus(
+        true,
+        engineSettings_.isTerminateSockets(),
+        engineSettings_.isAllowLanTraffic(),
+        connectionManager_->getDefaultAdapterInfo(),
+        last.adapter,
+        last.connectedIp,
+        last.descr.protocol,
+        dnsConfigurator_->dnsWhitelistIps(),
+        hopList);
+    if (!result) {
+        qCWarning(LOG_CONNECTION) << "Failed to publish intermediate multi-hop route state for hop" << hops.size();
+    }
 }
 
 void Engine::onConnectionManagerConnectingToHostname(const QString &hostname, const QString &ip, const QStringList &dnsServers, int nodeId)
@@ -2939,6 +3091,64 @@ void Engine::doConnect(bool bEmitAuthError)
         qCInfo(LOG_CONNECTION) << "Connecting to" << locationName_;
         req.connectionSettings = engineSettings_.connectionSettingsForNetworkInterface(networkInterface.networkOrSsid);
     }
+
+#if defined(Q_OS_LINUX)
+    if (multiHopActive_ && multiHopChain_.size() >= 2) {
+        req.hopRequests.clear();
+        req.chain.hops.clear();
+        for (int i = 0; i < multiHopChain_.size(); ++i) {
+            const LocationID &hopLocation = multiHopChain_[i];
+            QSharedPointer<locationsmodel::BaseLocationInfo> hopBli =
+                locationsModel_->getMutableLocationInfoById(hopLocation);
+            if (hopBli.isNull() || !hopBli->isExistSelectedNode()) {
+                qCWarning(LOG_CONNECTION) << "Multi-hop chain hop is unavailable:" << i;
+                connectStateController_->setDisconnectedState(DISCONNECTED_WITH_ERROR, ConnectError::kLocationUnavailable);
+                return;
+            }
+            const types::ChainRole role = (i == 0) ? types::ChainRole::Entry :
+                (i + 1 == multiHopChain_.size() ? types::ChainRole::Exit : types::ChainRole::Buffer);
+            ChainHopRequest hop;
+            hop.openVpn = req.openVpn;
+            hop.wireGuard = req.wireGuard;
+            hop.ikev2 = req.ikev2;
+            hop.bli = hopBli;
+            types::ConnectionSettings hopSettings = req.connectionSettings;
+            const int protocolOverride = i < multiHopProtocols_.size() ? multiHopProtocols_[i] : -1;
+            if (!hopLocation.isCustomConfigsLocation() && protocolOverride >= 0) {
+                const types::Protocol hopProtocol(protocolOverride);
+                if (hopProtocol.isValid() && types::Protocol::supportedProtocols().contains(hopProtocol)) {
+                    const api_responses::PortItem *item = req.portMap.getPortItemByProtocolType(hopProtocol);
+                    const uint port = (item && !item->ports.isEmpty())
+                                          ? item->ports[0]
+                                          : types::Protocol::defaultPortForProtocol(hopProtocol);
+                    hopSettings = types::ConnectionSettings(hopProtocol, port, false);
+                }
+            }
+            hop.connectionSettings = hopSettings;
+            hop.portMap = req.portMap;
+            hop.proxySettings = req.proxySettings;
+            hop.ipStackEgress = req.ipStackEgress;
+            hop.preferredNodeHostname = (hopLocation == locationId_) ? req.preferredNodeHostname : QString();
+            hop.role = role;
+            req.hopRequests.push_back(hop);
+
+            types::ChainHopSpec spec;
+            spec.role = role;
+            spec.locationId = hopLocation;
+            spec.protocol = hopSettings.protocol();
+            req.chain.hops.push_back(spec);
+        }
+        QString chainError;
+        if (!req.chain.isValid(&chainError)) {
+            qCWarning(LOG_CONNECTION) << "Invalid multi-hop chain:" << chainError;
+            connectStateController_->setDisconnectedState(DISCONNECTED_WITH_ERROR, ConnectError::kLocationUnavailable);
+            return;
+        }
+        // The primary strategy kicks off the attempt; make it follow the chain's entry hop.
+        req.bli = req.hopRequests.first().bli;
+        req.connectionSettings = req.hopRequests.first().connectionSettings;
+    }
+#endif
     connectionManager_->clickConnect(req);
 }
 

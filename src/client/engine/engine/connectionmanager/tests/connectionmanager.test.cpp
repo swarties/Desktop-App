@@ -2312,6 +2312,25 @@ void TestConnectionManager::testLateHostnamesResolvedIgnored()
     QCOMPARE(connectionFactory_->createdCount(), 1);
 }
 
+void TestConnectionManager::testDuplicateHostnamesResolvedDuringPrepareIgnored()
+{
+    // A multi-hop entry's location info is shared by the primary strategy and the hop strategy; the
+    // primary's hostnamesResolved signal can re-enter CM::onHostnamesResolved while prepareImpl() is
+    // still running. prepare() must only be entered once per attempt.
+    attemptStrategyFactory_->setCurrentConnectionSettings(makeWireGuardDescr());
+    attemptStrategyFactory_->setAutoResolveHostnames(false);
+    connectionFactory_->setPrepareBehavior(FakeConnection::PrepareBehavior::Manual);
+    FakeConnection *conn = startConnecting();
+    QVERIFY(conn);
+    QCOMPARE(conn->prepareCount(), 0);
+
+    cm_->onHostnamesResolved();
+    cm_->onHostnamesResolved();
+
+    QCOMPARE(conn->prepareCount(), 1);
+    QVERIFY(cm_->isConnectorPreparing_);
+}
+
 void TestConnectionManager::testSleepDuringReconnecting()
 {
     // Force the sleep-aware branch so the fake's waitForDisconnect completes the blocking stop.

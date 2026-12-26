@@ -103,7 +103,13 @@ enum class HelperCommand {
     installerCleanupStaged,
 
     // Common
-    setDebugTrace
+    setDebugTrace,
+
+    // New trailing commands (append-only to preserve existing helper IPC IDs).
+    startXray,
+    stopXray,
+    getXrayStatus,
+    resolveHopHostname
 };
 
 
@@ -150,6 +156,7 @@ enum CmdProtocolType {
     kCmdProtocolOpenvpn,
     kCmdProtocolStunnelOrWstunnel,
     kCmdProtocolWireGuard,
+    kCmdProtocolXray,
 };
 
 enum WireGuardServiceState {
@@ -159,6 +166,22 @@ enum WireGuardServiceState {
     kWgStateListening,  // WireGuard is listening for UAPI commands, but not connected.
     kWgStateConnecting, // WireGuard is configured and awaits for a handshake.
     kWgStateActive,     // WireGuard is connected.
+};
+
+enum class HopRole : uint8_t {
+    Entry = 0,
+    Buffer = 1,
+    Exit = 2,
+    Single = 3,
+};
+
+struct HOP_ADAPTER_INFO {
+    ADAPTER_GATEWAY_INFO adapter;
+    types::IpAddress remoteIp;
+    uint32_t fwmark = 0;
+    CmdProtocolType protocol = kCmdProtocolOpenvpn;
+    bool isSubTransport = false;
+    HopRole role = HopRole::Single;
 };
 
 struct ConnectStatus {
@@ -185,6 +208,20 @@ struct ConnectStatus {
     // upstreams). These are NOT set as system resolvers; they only bypass the :53 leak block so
     // ctrld can reach them. Consumed on macOS/Linux; Windows uses setCustomDnsWhileConnected instead.
     std::vector<std::string> dnsWhitelistIps;
+
+    // Ordered 1..=3 hop chain. Empty means legacy single-hop (vpnAdapter/protocol), which the
+    // helper synthesizes into a one-entry chain. Loopback stunnel/wstunnel transports are marked
+    // isSubTransport and do not consume a chain slot.
+    std::vector<HOP_ADAPTER_INFO> hops;
+};
+
+struct FirewallHopInfo
+{
+    std::string endpointIp;
+    std::string interfaceName;
+    uint32_t fwmark = 0;
+    bool isSubTransport = false;
+    bool blockIpv6 = false;
 };
 
 // Intent-based firewall description. The privileged helper is the sole author of the actual
@@ -200,6 +237,9 @@ struct FirewallConfig
     bool isCustomConfig = false;
     std::string vpnInterfaceName;           // VPN adapter name (e.g. wgN/utunN), may be empty
     std::vector<unsigned int> staticPorts;  // static-IP TCP ports (macOS only; Linux ignores)
+    // Linux multi-hop/custom-Xray extension (trailing fields keep older helpers compatible).
+    std::vector<FirewallHopInfo> hops;
+    bool blockIpv6 = false;
 };
 
 // Linux DNS-leak protection intent. The helper snapshots the OS-default resolvers and installs a
@@ -332,6 +372,27 @@ void serialize(Archive &ar, ADAPTER_GATEWAY_INFO &a, const unsigned int /*versio
 }
 
 template<class Archive>
+void serialize(Archive &ar, HOP_ADAPTER_INFO &h, const unsigned int /*version*/)
+{
+    ar & h.adapter;
+    ar & h.remoteIp;
+    ar & h.fwmark;
+    ar & h.protocol;
+    ar & h.isSubTransport;
+    ar & h.role;
+}
+
+template<class Archive>
+void serialize(Archive &ar, FirewallHopInfo &h, const unsigned int /*version*/)
+{
+    ar & h.endpointIp;
+    ar & h.interfaceName;
+    ar & h.fwmark;
+    ar & h.isSubTransport;
+    ar & h.blockIpv6;
+}
+
+template<class Archive>
 void serialize(Archive &ar, FirewallConfig &c, const unsigned int /*version*/)
 {
     ar & c.connectingIp;
@@ -340,6 +401,8 @@ void serialize(Archive &ar, FirewallConfig &c, const unsigned int /*version*/)
     ar & c.isCustomConfig;
     ar & c.vpnInterfaceName;
     ar & c.staticPorts;
+    ar & c.hops;
+    ar & c.blockIpv6;
 }
 
 template<class Archive>

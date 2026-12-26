@@ -6,6 +6,7 @@
 #include <QTcpSocket>
 #include <QTextStream>
 #include <QTimer>
+#include <QtSystemDetection>
 
 #include "customconfiglocationinfo.h"
 #include "engine/connectstatecontroller/iconnectstatecontroller.h"
@@ -165,6 +166,11 @@ QSharedPointer<BaseLocationInfo> CustomConfigLocationsModel::getMutableLocationI
 
     for (const CustomConfigWithPingInfo &config : pingInfos_)
     {
+#if !defined(Q_OS_LINUX)
+        if (config.customConfig->type() == CUSTOM_CONFIG_XRAY) {
+            continue;
+        }
+#endif
         if (LocationID::createCustomConfigLocationId(config.customConfig->filename()) == locationId)
         {
              QSharedPointer<BaseLocationInfo> bli(new CustomConfigLocationInfo(locationId, config.customConfig));
@@ -274,6 +280,11 @@ void CustomConfigLocationsModel::probeAllEndpoints()
         if (!config.customConfig || !config.customConfig->isCorrect() || config.port == 0 || config.port > 65535) {
             continue;
         }
+#if !defined(Q_OS_LINUX)
+        if (config.customConfig->type() == CUSTOM_CONFIG_XRAY) {
+            continue;
+        }
+#endif
         const auto probeIp = [&](const QString &ip) {
             if (ip.isEmpty()) {
                 return;
@@ -432,6 +443,12 @@ void CustomConfigLocationsModel::generateLocationsUpdated()
             }
             city.customConfigIsCorrect = config.customConfig->isCorrect();
             city.customConfigErrorMessage = config.customConfig->getErrorForIncorrect();
+#if !defined(Q_OS_LINUX)
+            if (config.customConfig->type() == CUSTOM_CONFIG_XRAY) {
+                city.customConfigIsCorrect = false;
+                city.customConfigErrorMessage = QObject::tr("Xray custom configs are only supported on Linux.");
+            }
+#endif
             item->cities << city;
         }
     }

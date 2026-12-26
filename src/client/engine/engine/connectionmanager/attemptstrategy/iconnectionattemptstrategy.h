@@ -35,6 +35,10 @@ struct CurrentConnectionDescr
     QString hostname;
     QString verifyX509name;
     bool isIpv6Support = false;
+    // Assigned to an individual hop when the request is part of a multi-hop chain. Empty/default
+    // values preserve the legacy single-instance adapter names and marks.
+    QString adapterName;
+    uint32_t fwmark = 0;
     // Set when a hydra front replaced ip and port: the port the attempt asked for, which is what the
     // user sees and what a network's preferred protocol records. The entry port only works via hydra.
     uint portBeforeHydra = 0;
@@ -52,6 +56,11 @@ struct CurrentConnectionDescr
         QString peerPublicKey;
         QSharedPointer<WireGuardConfig> customConfig;
     } wireGuard;
+
+    // Xray payload: sanitized outbound JSON with the resolved endpoint substituted.
+    struct Xray {
+        QString outboundJson;
+    } xray;
 
     // Filled only for CONNECTION_NODE_STATIC_IPS.
     struct StaticIps {

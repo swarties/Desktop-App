@@ -174,6 +174,13 @@ bool LocationsButton::handleKeyPressEvent(QKeyEvent *event)
     return true;
 }
 
+void LocationsButton::setLocationTab(LOCATION_TAB tab)
+{
+    if (locationsMenu_) {
+        locationsMenu_->selectTab(tab);
+    }
+}
+
 void LocationsButton::setIsExternalConfigMode(bool isExternalConfigMode)
 {
     locationsMenu_->setIsExternalConfigMode(isExternalConfigMode);

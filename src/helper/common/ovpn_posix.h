@@ -5,6 +5,16 @@
 
 namespace OVPN {
 
+struct InstancePaths
+{
+    std::string deviceName;
+    std::string configPath;
+    std::string logPath;
+    std::string mgmtSocket;
+};
+
+InstancePaths instancePathsFor(const std::string &deviceName);
+
 // Path of the --log file the helper reads when OpenVPN exits before binding its management socket.
 inline const char *logPath()
 {
@@ -21,6 +31,10 @@ inline const char *logPath()
 bool writeOVPNFile(const std::string &dnsScript, const std::string &config, const std::string &httpProxy,
                    unsigned int httpPort, const std::string &socksProxy, unsigned int socksPort,
                    const std::string &mgmtClientUser, std::vector<std::string> &extraArgs);
+bool writeOVPNFile(const std::string &dnsScript, const std::string &config, const std::string &httpProxy,
+                   unsigned int httpPort, const std::string &socksProxy, unsigned int socksPort,
+                   const std::string &mgmtClientUser, const InstancePaths &paths,
+                   std::vector<std::string> &extraArgs);
 
 #if defined(__linux__)
 void setUseDco(bool useDco);

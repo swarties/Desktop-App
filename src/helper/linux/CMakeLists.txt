@@ -42,6 +42,10 @@ set(SOURCES
     server.cpp
     utils.cpp
     routes_manager/bound_route.cpp
+    routes_manager/hop_dns_resolver.cpp
+    routes_manager/hop_dns_resolver.h
+    routes_manager/multihop_policy.cpp
+    routes_manager/multihop_policy.h
     routes_manager/routes.cpp
     routes_manager/routes_manager.cpp
     split_tunneling/cgroups.cpp
@@ -57,6 +61,10 @@ set(SOURCES
     wireguard/kernelmodule/kernelmodulecommunicator.cpp
     wireguard/kernelmodule/wireguard.c
     wireguard/wireguardcontroller.cpp
+    xray/xrayconfig.cpp
+    xray/xrayconfig.h
+    xray/xraycontroller.cpp
+    xray/xraycontroller.h
 )
 
 add_executable(helper ${SOURCES})

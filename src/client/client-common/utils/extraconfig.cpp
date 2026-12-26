@@ -305,6 +305,30 @@ QString ExtraConfig::assetsRootOverride()
 bool ExtraConfig::useOpenVpnDCO()
 {
     bool useDCO = !getFlag(WS_USE_OPENVPN_TUN_TAP);
+#if defined(Q_OS_LINUX)
+    if (useDCO) {
+        // ovpn-dco's generic-netlink peer commands require CAP_NET_ADMIN in the initial
+        // user namespace. Inside an unprivileged container/bwrap user namespace they fail
+        // with EPERM, so fall back to the regular TUN/TAP OpenVPN driver there.
+        QFile uidMap(QStringLiteral("/proc/self/uid_map"));
+        bool isInitialUserNamespace = false;
+        if (uidMap.open(QIODevice::ReadOnly)) {
+            const QList<QByteArray> fields = uidMap.readAll().simplified().split(' ');
+            if (fields.size() >= 3) {
+                bool okInside = false, okOutside = false, okLength = false;
+                const uint inside = fields[0].toUInt(&okInside);
+                const uint outside = fields[1].toUInt(&okOutside);
+                const uint length = fields[2].toUInt(&okLength);
+                isInitialUserNamespace = okInside && okOutside && okLength &&
+                                         inside == 0 && outside == 0 && length == 0xFFFFFFFFu;
+            }
+        }
+        if (!isInitialUserNamespace) {
+            useDCO = false;
+            qCWarning(LOG_CONNECTION) << "OpenVPN DCO disabled: process is running in a user namespace";
+        }
+    }
+#endif
 #if defined (Q_OS_WIN)
     if (useDCO) {
         if (WinUtils::getOSBuildNumber() < kMinWindowsBuildNumberForOpenVPNDCO) {

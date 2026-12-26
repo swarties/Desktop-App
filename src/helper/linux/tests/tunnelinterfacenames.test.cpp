@@ -82,15 +82,20 @@ bool testDropInListsEveryTunnelInterface()
     const std::set<std::string> names = unmanagedInterfaceNames(file, listLines);
     // Appending (+=) rather than assigning keeps the distribution's own list, e.g. Ubuntu's.
     VERIFY(listLines == 1);
-    const std::set<std::string> expected = {TunnelInterfaceNames::kWireGuard, TunnelInterfaceNames::kOpenVpn};
+    std::set<std::string> expected;
+    for (int i = 0; i < TunnelInterfaceNames::kMaxHops; ++i) {
+        expected.insert("utun" + std::to_string(420 + i));
+        expected.insert("tun" + std::to_string(420 + i));
+        expected.insert("xray" + std::to_string(i));
+    }
     VERIFY(names == expected);
     return true;
 }
 
 void testNamesFitAndAreDistinct()
 {
-    const std::set<std::string> names = {TunnelInterfaceNames::kWireGuard, TunnelInterfaceNames::kOpenVpn};
-    VERIFY(names.size() == 2);
+    const std::set<std::string> names = {TunnelInterfaceNames::kWireGuard, TunnelInterfaceNames::kOpenVpn, TunnelInterfaceNames::kXray};
+    VERIFY(names.size() == 3);
     for (const std::string &name : names) {
         VERIFY(!name.empty() && name.size() < 16);  // IFNAMSIZ includes the terminator.
     }

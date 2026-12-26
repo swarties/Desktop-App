@@ -14,7 +14,10 @@ enum class TooltipRect {
 enum class ClickableRect {
     kNone = -1,
     kFavorite,
-    kErrorIcon
+    kErrorIcon,
+    kMultiHopSettings,
+    kCustomConfigRename,
+    kCustomConfigDelete
 };
 
 } // namespace gui

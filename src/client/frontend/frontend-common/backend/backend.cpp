@@ -3,6 +3,8 @@
 #include <algorithm>
 
 #include <QCoreApplication>
+#include <QDataStream>
+#include <QSettings>
 
 #include "engine/engine.h"
 #ifdef CLI_ONLY
@@ -58,6 +60,52 @@ Backend::Backend(QObject *parent) : QObject(parent),
     connect(&preferences_, &Preferences::engineSettingsChanged, this, &Backend::onEngineSettingsChangedInPreferences);
 
     locationsModelManager_ = new gui_locations::LocationsModelManager(this);
+
+#if defined(Q_OS_LINUX)
+    {
+        QSettings settings;
+        QByteArray data = settings.value(QStringLiteral("backend/multiHopChain")).toByteArray();
+        if (!data.isEmpty()) {
+            QDataStream ds(&data, QIODevice::ReadOnly);
+            int count = 0;
+            ds >> count;
+            if (ds.status() == QDataStream::Ok && count >= 0 && count <= 8) {
+                QVector<LocationID> loaded;
+                loaded.reserve(count);
+                for (int i = 0; i < count; ++i) {
+                    LocationID id;
+                    ds >> id;
+                    loaded.push_back(id);
+                }
+                if (ds.status() == QDataStream::Ok) {
+                    multiHopChain_ = loaded;
+                }
+            }
+        }
+        QByteArray protocolData = settings.value(QStringLiteral("backend/multiHopProtocols")).toByteArray();
+        if (!protocolData.isEmpty()) {
+            QDataStream ds(&protocolData, QIODevice::ReadOnly);
+            int count = 0;
+            ds >> count;
+            if (ds.status() == QDataStream::Ok && count >= 0 && count <= 8) {
+                QVector<int> loaded;
+                loaded.reserve(count);
+                for (int i = 0; i < count; ++i) {
+                    int protocol = -1;
+                    ds >> protocol;
+                    loaded.push_back(protocol);
+                }
+                if (ds.status() == QDataStream::Ok) {
+                    multiHopProtocols_ = loaded;
+                }
+            }
+        }
+        multiHopActive_ = settings.value(QStringLiteral("backend/multiHopActive"), false).toBool() &&
+                          multiHopChain_.size() >= 2;
+    }
+#else
+    multiHopActive_ = false;
+#endif
 
     connect(&connectStateHelper_, &ConnectStateHelper::connectStateChanged, this, &Backend::connectStateChanged);
     connect(&emergencyConnectStateHelper_, &ConnectStateHelper::connectStateChanged, this, &Backend::emergencyConnectStateChanged);
@@ -273,7 +321,73 @@ void Backend::startConnect(const LocationID &lid, const types::ConnectionSetting
         }
     }
 
+    engine_->setMultiHopChain(multiHopChain_, multiHopProtocols());
+    engine_->setMultiHopActive(multiHopActive_);
     engine_->connectClick(lid, connectionSettings, pinnedNode);
+}
+
+void Backend::setMultiHopActive(bool active)
+{
+#if !defined(Q_OS_LINUX)
+    active = false;
+#endif
+    if (multiHopActive_ == active) {
+        return;
+    }
+    multiHopActive_ = active;
+    QSettings settings;
+    settings.setValue(QStringLiteral("backend/multiHopActive"), active);
+    if (engine_) {
+        engine_->setMultiHopActive(active);
+    }
+    emit multiHopActiveChanged(active);
+}
+
+void Backend::setMultiHopChain(const QVector<LocationID> &chain, const QVector<int> &protocols)
+{
+#if !defined(Q_OS_LINUX)
+    Q_UNUSED(chain);
+    Q_UNUSED(protocols);
+    return;
+#endif
+    QVector<int> normalized(chain.size(), -1);
+    for (int i = 0; i < protocols.size() && i < chain.size(); ++i) {
+        normalized[i] = protocols[i];
+    }
+    const bool chainChanged = (multiHopChain_ != chain) || (multiHopProtocols_ != normalized);
+    multiHopChain_ = chain;
+    multiHopProtocols_ = normalized;
+    QByteArray data;
+    {
+        QDataStream ds(&data, QIODevice::WriteOnly);
+        ds << static_cast<int>(chain.size());
+        for (const LocationID &id : chain) {
+            ds << id;
+        }
+    }
+    QByteArray protocolData;
+    {
+        QDataStream ds(&protocolData, QIODevice::WriteOnly);
+        ds << static_cast<int>(multiHopProtocols_.size());
+        for (int protocol : multiHopProtocols_) {
+            ds << protocol;
+        }
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("backend/multiHopChain"), data);
+    settings.setValue(QStringLiteral("backend/multiHopProtocols"), protocolData);
+    if (multiHopChain_.size() < 2 && multiHopActive_) {
+        multiHopActive_ = false;
+        settings.setValue(QStringLiteral("backend/multiHopActive"), false);
+        emit multiHopActiveChanged(false);
+    }
+    if (engine_) {
+        engine_->setMultiHopChain(chain, multiHopProtocols_);
+        engine_->setMultiHopActive(multiHopActive_);
+    }
+    if (chainChanged) {
+        emit multiHopChainChanged();
+    }
 }
 
 void Backend::sendDisconnect(DISCONNECT_REASON reason)
@@ -500,6 +614,9 @@ void Backend::onEngineInitFinished(ENGINE_INIT_RET_CODE retCode, bool isCanLogin
         connect(engine_->getLocationsModel(), &locationsmodel::LocationsModel::bestLocationUpdated, this, &Backend::onEngineLocationsModelBestLocationUpdated);
         connect(engine_->getLocationsModel(), &locationsmodel::LocationsModel::customConfigsLocationsUpdated, this, &Backend::onEngineLocationsModelCustomConfigItemsUpdated);
         connect(engine_->getLocationsModel(), &locationsmodel::LocationsModel::locationPingTimeChanged, this, &Backend::onEngineLocationsModelPingChangedChanged);
+        // The engine can publish cached locations during initPart2, before these connections exist.
+        // Re-send the current snapshot now that the GUI side is listening.
+        engine_->resendLocations();
 
         preferences_.setEngineSettings(engineSettings);
         // WiFi sharing supported state

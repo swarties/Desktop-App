@@ -24,6 +24,7 @@ target_sources(client-common PRIVATE
     locationid.cpp
     locationid.h
     macaddrspoofing.h
+    multihop.h
     networkinterface.h
     packetsize.h
     pingtime.cpp

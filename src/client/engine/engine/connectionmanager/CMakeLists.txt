@@ -25,6 +25,8 @@ target_sources(engine PRIVATE
     connectors/openvpn/stunnelmanager.h
     connectors/openvpn/wstunnelmanager.cpp
     connectors/openvpn/wstunnelmanager.h
+    connectors/multihop/multihopconnection.cpp
+    connectors/multihop/multihopconnection.h
     connectors/wireguard/wireguardconnectionbase.cpp
     connectors/wireguard/wireguardconnectionbase.h
     connectors/wireguard/wireguardsessionparams.h
@@ -67,6 +69,8 @@ elseif(UNIX)
         connectors/ikev2/ikev2connection_linux.h
         connectors/wireguard/wireguardconnection_posix.cpp
         connectors/wireguard/wireguardconnection_posix.h
+        connectors/xray/xrayconnection.cpp
+        connectors/xray/xrayconnection.h
     )
 endif()
 

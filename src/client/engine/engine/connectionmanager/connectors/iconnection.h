@@ -1,12 +1,14 @@
 #pragma once
 
 #include <variant>
+#include <QVector>
 #include <QThread>
 #include "engine/adaptergatewayinfo.h"
 #include "engine/connectionmanager/attemptstrategy/iconnectionattemptstrategy.h"
 #include "types/enums.h"
 #include "types/packetsize.h"
 #include "types/protocol.h"
+#include "types/multihop.h"
 
 // Static traits of a connector instance: a pure function of the constructor arguments, fixed for the
 // connector's lifetime, never dependent on prepare() results. Runtime-derived facts stay virtual methods.
@@ -57,6 +59,14 @@ struct KeyLimitConsentResponse
 
 using UserInputResponse = std::variant<UsernameResponse, PasswordResponse, PrivKeyPasswordResponse, KeyLimitConsentResponse>;
 
+struct ConnectedHop
+{
+    CurrentConnectionDescr descr;
+    AdapterGatewayInfo adapter;
+    QString connectedIp;
+    types::ChainRole role = types::ChainRole::Single;
+};
+
 class IConnection : public QThread
 {
     Q_OBJECT
@@ -105,6 +115,7 @@ public:
     // Text the connector wants shown with the next error() it emits. Empty for errors that have no
     // daemon text. Consumed once, so a later error cannot reuse a stale line.
     virtual QString takeConnectErrorDetail() { return QString(); }
+    virtual QVector<ConnectedHop> connectedHops() const { return {}; }
 
 signals:
     void prepared();
@@ -114,6 +125,9 @@ signals:
     void connected(const AdapterGatewayInfo &connectionAdapterInfo);
     void disconnected();
     void reconnecting();
+    // Emitted by MultiHopConnection after a non-final hop is connected, before the next hop is
+    // dialed, so the helper can install routes that carry the next hop through this one.
+    void multiHopProgress();
     void error(ConnectError err);
     void statisticsUpdated(quint64 bytesIn, quint64 bytesOut, bool isTotalBytes);
     void interfaceUpdated(const QString &interfaceName);  // WireGuard-specific.

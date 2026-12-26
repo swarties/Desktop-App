@@ -37,6 +37,14 @@ void LocationsModel::updateLocations(const LocationID &bestLocation, const QVect
             mapLocations_[l.id] = li;
             i++;
         }
+#if defined(Q_OS_LINUX)
+        types::Location multiHop;
+        multiHop.id = LocationID::createMultiHopLocationId();
+        multiHop.name = tr(MULTIHOP_LOCATION_NAME);
+        LocationItem *multiHopItem = new LocationItem(multiHop);
+        locations_ << multiHopItem;
+        mapLocations_[multiHop.id] = multiHopItem;
+#endif
         endResetModel();
     }
     else
@@ -390,6 +398,7 @@ bool LocationsModel::setData(const QModelIndex &index, const QVariant &value, in
             LocationItem *li = (LocationItem *)index.internalPointer();
             renamedLocationsStorage_.setName(li->location().idNum, li->location().cities[index.row()].idNum, value.toString());
         }
+        renamedLocationsStorage_.writeToSettings();
         emit dataChanged(index, index, QList<int>() << Qt::DisplayRole);
         return true;
     } else if (role == kDisplayNickname) {
@@ -400,6 +409,7 @@ bool LocationsModel::setData(const QModelIndex &index, const QVariant &value, in
         int parentIdNum = li->location().idNum;
         int cityIdNum = li->location().cities[index.row()].idNum;
         renamedLocationsStorage_.setNickname(parentIdNum, cityIdNum, value.toString());
+        renamedLocationsStorage_.writeToSettings();
         emit dataChanged(index, index, QList<int>() << kDisplayNickname);
         // If the renamed city is the current best-location's city, refresh the best row too
         if (!locations_.isEmpty() && locations_[0]->location().id.isBestLocation()
@@ -423,7 +433,10 @@ Qt::ItemFlags LocationsModel::flags(const QModelIndex &index) const
 
     bool isItemEnabled;
     LocationID lid = qvariant_cast<LocationID>(index.data(kLocationId));
-    if (lid.isTopLevelLocation()) {
+    if (lid.isMultiHopLocation()) {
+        isItemEnabled = true;
+    }
+    else if (lid.isTopLevelLocation()) {
         isItemEnabled = rowCount(index) > 0;
     }
     else if (lid.isCustomConfigsLocation()) {
@@ -593,7 +606,7 @@ QVariant LocationsModel::dataForLocation(int row, int role) const
     if (role == Qt::DisplayRole)
     {
         LocationID lid = locations_[row]->location().id;
-        if (lid.isBestLocation()) {
+        if (lid.isBestLocation() || lid.isMultiHopLocation()) {
             return locations_[row]->location().name;
         }
         QString name = renamedLocationsStorage_.name(lid.id(), RenamedLocationsStorage::kInvalidCityId);
@@ -646,7 +659,8 @@ QVariant LocationsModel::dataForLocation(int row, int role) const
     }
     else if (role == kIsDisabled)
     {
-        if (locations_[row]->location().id.isBestLocation()) {
+        if (locations_[row]->location().id.isBestLocation() ||
+            locations_[row]->location().id.isMultiHopLocation()) {
             return false;
         }
         else {
@@ -799,6 +813,10 @@ QVariant LocationsModel::dataForCity(LocationItem *l, int row, int role) const
         {
             return "wg";
         }
+        else if (l->location().cities[row].customConfigType == CUSTOM_CONFIG_XRAY)
+        {
+            return "xray";
+        }
         else
         {
             WS_ASSERT(false);
@@ -936,12 +954,27 @@ LocationItem *LocationsModel::findAndCreateBestLocationItem(const LocationID &be
 
 void LocationsModel::onLanguageChanged()
 {
-    if (locations_.isEmpty() || !locations_[0]->location().id.isBestLocation()) {
+    if (locations_.isEmpty()) {
         return;
     }
-
-    locations_[0]->setName(tr(BEST_LOCATION_NAME));
-    emit dataChanged(index(0, 0), index(0, 0), QList<int>() << kName);
+    if (locations_[0]->location().id.isBestLocation()) {
+        locations_[0]->setName(tr(BEST_LOCATION_NAME));
+        emit dataChanged(index(0, 0), index(0, 0), QList<int>() << kName);
+    }
+#if defined(Q_OS_LINUX)
+    const LocationID multiHopId = LocationID::createMultiHopLocationId();
+    auto it = mapLocations_.find(multiHopId);
+    if (it != mapLocations_.end()) {
+        const int row = locations_.indexOf(it.value());
+        if (row >= 0 && it.value()->location().id.isMultiHopLocation()) {
+            const QString name = tr(MULTIHOP_LOCATION_NAME);
+            if (it.value()->location().name != name) {
+                it.value()->setName(name);
+                emit dataChanged(index(row, 0), index(row, 0), QList<int>() << kName);
+            }
+        }
+    }
+#endif
 }
 
 QJsonObject LocationsModel::renamedLocations() const
@@ -956,7 +989,8 @@ QJsonObject LocationsModel::renamedLocations() const
         }
 
         LocationID locationId = qvariant_cast<LocationID>(data(mi, Roles::kLocationId));
-        if (!locationId.isValid() || locationId.isBestLocation() || locationId.isStaticIpsLocation() || locationId.isCustomConfigsLocation()) {
+        if (!locationId.isValid() || locationId.isBestLocation() || locationId.isStaticIpsLocation() ||
+            locationId.isCustomConfigsLocation() || locationId.isMultiHopLocation()) {
             continue;
         }
 
@@ -1003,7 +1037,7 @@ void LocationsModel::setRenamedLocations(const QJsonObject &obj)
 
         for (int i = 0; i < rowCount(); ++i) {
             LocationID lid = qvariant_cast<LocationID>(data(index(i, 0), Roles::kLocationId));
-            if (lid.id() == id && !lid.isBestLocation()) {
+            if (lid.id() == id && !lid.isBestLocation() && !lid.isMultiHopLocation()) {
                 locationIndex = createIndex(i, 0, (void *)root_);
                 countryRow = i;
                 break;
@@ -1048,6 +1082,13 @@ void LocationsModel::setRenamedLocations(const QJsonObject &obj)
         }
     }
     renamedLocationsStorage_.prune(locations_);
+}
+
+void LocationsModel::forgetCustomConfigRename(const QString &filename)
+{
+    renamedLocationsStorage_.setName(LocationID::customConfigsLocationIdNum(),
+                                     LocationID::customConfigCityIdNum(filename), QString());
+    renamedLocationsStorage_.writeToSettings();
 }
 
 void LocationsModel::resetRenamedLocations()

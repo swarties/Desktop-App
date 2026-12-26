@@ -26,6 +26,22 @@ void SortedLocationsProxyModel::setFilter(const QString &filter)
     }
 }
 
+void SortedLocationsProxyModel::setIncludeCustomConfigs(bool include)
+{
+    if (includeCustomConfigs_ != include) {
+        includeCustomConfigs_ = include;
+        invalidate();
+    }
+}
+
+void SortedLocationsProxyModel::setExcludeSpecialRows(bool exclude)
+{
+    if (excludeSpecialRows_ != exclude) {
+        excludeSpecialRows_ = exclude;
+        invalidate();
+    }
+}
+
 bool SortedLocationsProxyModel::lessThan(const QModelIndex &left, const QModelIndex &right) const
 {
     if (orderLocationsType_ == ORDER_LOCATION_BY_GEOGRAPHY) {
@@ -45,9 +61,21 @@ bool SortedLocationsProxyModel::filterAcceptsRow(int source_row, const QModelInd
     QModelIndex mi = sourceModel()->index(source_row, 0, source_parent);
     QVariant v = sourceModel()->data(mi, kLocationId);
     LocationID lid = qvariant_cast<LocationID>(v);
-    if (lid.isStaticIpsLocation() || lid.isCustomConfigsLocation())
+    if (lid.isStaticIpsLocation())
         return false;
+    if (lid.isMultiHopLocation() && excludeSpecialRows_)
+        return false;
+    if (excludeSpecialRows_ && lid.isBestLocation())
+        return false;
+    if (lid.isCustomConfigsLocation()) {
+        if (!includeCustomConfigs_)
+            return false;
+        if (lid.isTopLevelLocation() && sourceModel()->rowCount(mi) == 0)
+            return false;
+    }
 
+    if (lid.isMultiHopLocation())
+        return filter_.isEmpty();
     if (filter_.isEmpty())
         return true;
 
@@ -93,6 +121,18 @@ bool SortedLocationsProxyModel::lessThanByGeography(const QModelIndex &left, con
     LocationID leftLid = qvariant_cast<LocationID>(sourceModel()->data(left, kLocationId));
     LocationID rightLid = qvariant_cast<LocationID>(sourceModel()->data(right, kLocationId));
 
+    if (includeCustomConfigs_) {
+        const bool leftCustom = leftLid.isCustomConfigsLocation() && leftLid.isTopLevelLocation();
+        const bool rightCustom = rightLid.isCustomConfigsLocation() && rightLid.isTopLevelLocation();
+        if (leftCustom != rightCustom) {
+            return leftCustom;
+        }
+    }
+
+    if (leftLid.isMultiHopLocation() != rightLid.isMultiHopLocation()) {
+        return leftLid.isMultiHopLocation();
+    }
+
     // keep the best location on top
     if (leftLid.isBestLocation() && !rightLid.isBestLocation()) {
         return true;
@@ -120,6 +160,18 @@ bool SortedLocationsProxyModel::lessThanByAlphabetically(const QModelIndex &left
     LocationID leftLid = qvariant_cast<LocationID>(sourceModel()->data(left, kLocationId));
     LocationID rightLid = qvariant_cast<LocationID>(sourceModel()->data(right, kLocationId));
 
+    if (includeCustomConfigs_) {
+        const bool leftCustom = leftLid.isCustomConfigsLocation() && leftLid.isTopLevelLocation();
+        const bool rightCustom = rightLid.isCustomConfigsLocation() && rightLid.isTopLevelLocation();
+        if (leftCustom != rightCustom) {
+            return leftCustom;
+        }
+    }
+
+    if (leftLid.isMultiHopLocation() != rightLid.isMultiHopLocation()) {
+        return leftLid.isMultiHopLocation();
+    }
+
     // keep the best location on top
     if (leftLid.isBestLocation() && !rightLid.isBestLocation()) {
         return true;
@@ -140,6 +192,18 @@ bool SortedLocationsProxyModel::lessThanByLatency(const QModelIndex &left, const
 {
     LocationID leftLid = qvariant_cast<LocationID>(sourceModel()->data(left, kLocationId));
     LocationID rightLid = qvariant_cast<LocationID>(sourceModel()->data(right, kLocationId));
+
+    if (includeCustomConfigs_) {
+        const bool leftCustom = leftLid.isCustomConfigsLocation() && leftLid.isTopLevelLocation();
+        const bool rightCustom = rightLid.isCustomConfigsLocation() && rightLid.isTopLevelLocation();
+        if (leftCustom != rightCustom) {
+            return leftCustom;
+        }
+    }
+
+    if (leftLid.isMultiHopLocation() != rightLid.isMultiHopLocation()) {
+        return leftLid.isMultiHopLocation();
+    }
 
     // keep the best location on top
     if (leftLid.isBestLocation() && !rightLid.isBestLocation()) {

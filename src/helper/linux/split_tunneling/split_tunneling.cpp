@@ -27,6 +27,24 @@ bool SplitTunneling::setConnectParams(ConnectStatus &connectStatus)
     return updateState();
 }
 
+std::vector<HOP_ADAPTER_INFO> SplitTunneling::currentHops() const
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    return connectStatus_.hops;
+}
+
+bool SplitTunneling::isConnected() const
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    return connectStatus_.isConnected;
+}
+
+CmdProtocolType SplitTunneling::currentProtocol() const
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    return connectStatus_.protocol;
+}
+
 void SplitTunneling::setSplitTunnelingParams(bool isActive, bool isExclude, const std::vector<std::string> &apps,
     const std::vector<std::string> &ips, const std::vector<std::string> &hosts, bool isAllowLanTraffic)
 {

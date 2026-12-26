@@ -48,6 +48,18 @@ public:
     bool isLastLoginWithAuthHash() const;
     void logout(bool keepFirewallOn);
     void sendConnect(const LocationID &lid, const types::ConnectionSettings &connectionSettings = types::ConnectionSettings(types::Protocol(), 0, true));
+    void setMultiHopChain(const QVector<LocationID> &chain, const QVector<int> &protocols = QVector<int>());
+    void setMultiHopActive(bool active);
+    bool isMultiHopActive() const { return multiHopActive_; }
+    QVector<LocationID> multiHopChain() const { return multiHopChain_; }
+    QVector<int> multiHopProtocols() const
+    {
+        QVector<int> result(multiHopChain_.size(), -1);
+        for (int i = 0; i < multiHopProtocols_.size() && i < result.size(); ++i) {
+            result[i] = multiHopProtocols_[i];
+        }
+        return result;
+    }
     // After a hydra profile import or Remove: reconnects when the change moved the connected location onto
     // a front, off one, or to another entry, so the live tunnel follows now rather than at the next connect.
     void reconnectIfHydraFrontChanged(const std::optional<HydraProfile> &before, const std::optional<HydraProfile> &after);
@@ -215,6 +227,8 @@ signals:
     void cleanupFinished();
 
     void gotoCustomOvpnConfigModeFinished();
+    void multiHopChainChanged();
+    void multiHopActiveChanged(bool active);
 
     void captchaRequired(bool isAsciiCaptcha, const QString &asciiArt, const QString &background, const QString &slider, int top);
     void loginFinished();
@@ -311,6 +325,9 @@ private:
 
     bool isExternalConfigMode_;
     UpgradeModeType upgradeMode_;
+    QVector<LocationID> multiHopChain_;
+    QVector<int> multiHopProtocols_;
+    bool multiHopActive_ = false;
 
     types::NetworkInterface currentNetworkInterface_;
 

@@ -1,11 +1,15 @@
 #pragma once
 
-#include "../../common/helper_commands.h"
-#include "bound_route.h"
-#include "routes.h"
+#include <map>
+#include <string>
+#include <vector>
 
-// state-based route management, depends on parameters isConnected, isSplitTunnelActive,
-// exclusive/inclusive split tunneling mode
+#include "../../common/helper_commands.h"
+#include "multihop_policy.h"
+
+// Protocol-agnostic 1..=3 hop policy routing, /32 endpoint pinning, and TCP MSS clamping.
+// The previous 0.0.0.0/1 + 128.0.0.0/1 route split is intentionally gone: all interfaces use
+// dedicated policy tables (52400..52403), per-hop fwmarks, and /32 host routes.
 class RoutesManager
 {
 public:
@@ -14,13 +18,21 @@ public:
 
 private:
     ConnectStatus connectStatus_;
-    bool isSplitTunnelActive_;
-    bool isExcludeMode_;
+    bool isSplitTunnelActive_ = false;
+    bool isExcludeMode_ = false;
+    bool policyApplied_ = false;
+    std::vector<multihop::HopPlan> hops_;
+    // Interfaces whose rp_filter was nonzero before policy routing was installed.
+    std::map<std::string, std::string> savedRpFilters_;
 
-    BoundRoute boundRoute_;
-    Routes dnsServersRoutes_;
-    Routes vpnRoutes_;
-
-    void addDnsRoutes(const ConnectStatus &connectStatus);
+    void applyPolicy(const ConnectStatus &connectStatus,
+                     const std::vector<multihop::HopPlan> &newHops,
+                     size_t fromHop);
     void clearAllRoutes();
+    void disableRpFilterForInterfaces(const ConnectStatus &connectStatus,
+                                      const std::vector<multihop::HopPlan> &hops);
+    void restoreRpFilters();
+    static bool samePrefix(const std::vector<multihop::HopPlan> &a,
+                           const std::vector<multihop::HopPlan> &b,
+                           size_t count);
 };

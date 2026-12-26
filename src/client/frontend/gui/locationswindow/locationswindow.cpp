@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QPainter>
+#include <QPushButton>
 #include <QtMath>
 
 #include "backend/persistentstate.h"
@@ -38,7 +39,7 @@ protected:
 
 }
 
-LocationsWindow::LocationsWindow(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager) : QWidget(parent)
+LocationsWindow::LocationsWindow(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager, Backend *backend) : QWidget(parent)
   , locationsTabHeightUnscaled_(LOCATIONS_TAB_HEIGHT_INIT)
   , bDragPressed_(false)
   , resizeIconOpacity_(0.5)
@@ -47,14 +48,16 @@ LocationsWindow::LocationsWindow(QWidget *parent, Preferences *preferences, gui_
 
     connect(&resizeIconOpacityAnimation_, &QVariantAnimation::valueChanged, this, &LocationsWindow::onResizeIconOpacityChanged);
 
-    locationsTab_ = new GuiLocations::LocationsTab(this, preferences, locationsModelManager);
+    locationsTab_ = new GuiLocations::LocationsTab(this, preferences, locationsModelManager, backend);
     locationsTab_->setGeometry(0, 0, WINDOW_WIDTH * G_SCALE, qCeil(locationsTabHeightUnscaled_ * G_SCALE));
 
     connect(locationsTab_, &GuiLocations::LocationsTab::selected, this, &LocationsWindow::selected);
+    connect(locationsTab_, &GuiLocations::LocationsTab::multiHopActivateRequested, this, &LocationsWindow::multiHopActivateRequested);
+    connect(locationsTab_, &GuiLocations::LocationsTab::multiHopConfigureRequested, this, &LocationsWindow::multiHopConfigureRequested);
     connect(locationsTab_, &GuiLocations::LocationsTab::clickedOnPremiumStarCity, this, &LocationsWindow::clickedOnPremiumStarCity);
     connect(locationsTab_, &GuiLocations::LocationsTab::addStaticIpClicked, this, &LocationsWindow::addStaticIpClicked);
-    connect(locationsTab_, &GuiLocations::LocationsTab::clearCustomConfigClicked, this, &LocationsWindow::clearCustomConfigClicked);
     connect(locationsTab_, &GuiLocations::LocationsTab::addCustomConfigClicked, this, &LocationsWindow::addCustomConfigClicked);
+    connect(locationsTab_, &GuiLocations::LocationsTab::customConfigDeleteRequested, this, &LocationsWindow::customConfigDeleteRequested);
     connect(locationsTab_, &GuiLocations::LocationsTab::upgradeBannerClicked, this, &LocationsWindow::upgradeBannerClicked);
 
     connect(preferences, &Preferences::appSkinChanged, this, &LocationsWindow::onAppSkinChanged);
@@ -223,6 +226,12 @@ void LocationsWindow::setTab(LOCATION_TAB tab)
             break;
         case LOCATION_TAB_FAVORITE_LOCATIONS:
             locationsTab_->onClickFavoriteLocations();
+            break;
+        case LOCATION_TAB_MULTIHOP_LOCATIONS:
+            locationsTab_->onClickMultiHopLocations();
+            if (locationsTab_->unscaledHeightOfItemViewport() < 340) {
+                setViewportHeight(340);
+            }
             break;
         case LOCATION_TAB_SEARCH_LOCATIONS:
             locationsTab_->onClickSearchLocations();

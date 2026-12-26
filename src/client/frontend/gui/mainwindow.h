@@ -105,6 +105,7 @@ private slots:
     void onConnectWindowProtocolsClick();
     void onConnectWindowRotateIpClick();
     void onConnectWindowLocationTabClicked(LOCATION_TAB tab);
+    void onConnectWindowLocationSettingsClicked(LOCATION_TAB tab);
     void onConnectWindowSearchFilterChanged(const QString &filter);
     void onConnectWindowLocationsKeyPressed(QKeyEvent *event);
     void onPinIp();
@@ -180,10 +181,12 @@ private slots:
 
     // locations window signals
     void onLocationSelected(const LocationID &lid);
+    void onLocationsMultiHopActivateRequested();
+    void onLocationsMultiHopConfigureRequested();
     void onClickedOnPremiumStarCity();
     void onLocationsAddStaticIpClicked();
-    void onLocationsClearCustomConfigClicked();
     void onLocationsAddCustomConfigClicked();
+    void onCustomConfigDeleteRequested(const LocationID &lid);
     void onLocationsUpgradeBannerClicked();
 
     void onLanguageChanged();
@@ -273,12 +276,14 @@ private slots:
     void onIpcUpdate();
 
     void showShutdownWindow();
+    void showMultiHopPane();
 
     void onCurrentNetworkUpdated(types::NetworkInterface networkInterface);
     void onAutoConnectUpdated(bool on);
 
     void onTrayActivated(QSystemTrayIcon::ActivationReason reason);
     void onTrayPreferences();
+    void onTrayMultiHop();
     void onTrayShow();
     void onTrayHelpMe();
     void onTrayQuit();
@@ -318,6 +323,10 @@ private:
     void gotoExitWindow();
     void collapsePreferences();
     void selectLocation(const LocationID &lid, const types::Protocol &protocol, uint port = 0);
+    void selectMultiHop();
+    QString multiHopSummary() const;
+    void updateMultiHopConnectWindowDisplay();
+    void updateConnectWindowLocationDisplay();
 
     Backend *backend_;
     LocalIPCServer *localIpcServer_;
@@ -357,6 +366,8 @@ private:
     static constexpr int TIME_BEFORE_SHOW_SHUTDOWN_WINDOW = 1500;   // ms
 
     QScopedPointer<gui_locations::SelectedLocation> selectedLocation_;
+    bool multiHopSelected_ = false;
+    bool restartMultiHopAfterDisconnect_ = false;
 
     void hideSupplementaryWidgets();
 
@@ -434,6 +445,12 @@ private:
     void checkNotificationEnabled();
 
     void checkCustomConfigPath(const QString &path);
+    void showCustomConfigImportMenu();
+    void chooseCustomConfigFolder();
+    QString resolveCustomConfigDirectory();
+    bool saveCustomConfigContent(const QString &baseName, const QString &extension, const QByteArray &content);
+    bool importCustomConfigFile(const QString &sourcePath);
+    void showCustomConfigError(const QString &message);
     bool wasLaunchedOnStartup();
 
     SoundManager *soundManager_;

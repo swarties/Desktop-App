@@ -27,6 +27,22 @@ public:
 
 namespace gui_locations {
 
+namespace {
+
+QRect multiHopSettingsRect(const QRect &itemRect)
+{
+    QSharedPointer<IndependentPixmap> arrowPixmap =
+        ImageResourcesSvg::instance().getIndependentPixmap("locations/ARROW_RIGHT");
+    const int arrowRight = itemRect.left() + itemRect.width() - 27 * G_SCALE;
+    const int arrowLeft = arrowRight - (arrowPixmap ? arrowPixmap->width() : 0);
+    const int size = 16 * G_SCALE;
+    return QRect(arrowLeft - 12 * G_SCALE - size,
+                 itemRect.top() + (itemRect.height() - size) / 2,
+                 size, size);
+}
+
+} // namespace
+
 void CountryItemDelegate::paint(QPainter *painter, const ItemStyleOption &option, const QModelIndex &index, const IItemCacheData *cacheData) const
 {
     painter->save();
@@ -44,12 +60,36 @@ void CountryItemDelegate::paint(QPainter *painter, const ItemStyleOption &option
 
     int left_offs = option.rect.left();
     int top_offs = option.rect.top();
+    const LocationID lid = qvariant_cast<LocationID>(index.data(kLocationId));
 
-    // flag
-    QSharedPointer<IndependentPixmap> flag = ImageResourcesSvg::instance().getCircleFlag(index.data(kCountryCode).toString());
-    QRect flagRect = QRect(left_offs + 16*G_SCALE, top_offs + (option.rect.height() - flag->height()) / 2, flag->width(), flag->height());
-    if (flag) {
-        flag->draw(flagRect, painter);
+    // flag / multi-hop icon
+    QRect flagRect;
+    if (lid.isNoneLocation()) {
+        // no leading icon for the (none) row
+    } else if (lid.isMultiHopLocation()) {
+        QSharedPointer<IndependentPixmap> icon =
+            ImageResourcesSvg::instance().getIndependentPixmap("locations/MULTIHOP_ICON_SELECTED");
+        if (icon) {
+            flagRect = QRect(left_offs + 16*G_SCALE,
+                             top_offs + (option.rect.height() - icon->height()) / 2,
+                             icon->width(), icon->height());
+            icon->draw(flagRect, painter);
+        }
+    } else if (lid.isCustomConfigsLocation()) {
+        QSharedPointer<IndependentPixmap> icon =
+            ImageResourcesSvg::instance().getIndependentPixmap("locations/CONFIG_ICON_SELECTED");
+        if (icon) {
+            flagRect = QRect(left_offs + 16*G_SCALE,
+                             top_offs + (option.rect.height() - icon->height()) / 2,
+                             icon->width(), icon->height());
+            icon->draw(flagRect, painter);
+        }
+    } else {
+        QSharedPointer<IndependentPixmap> flag = ImageResourcesSvg::instance().getCircleFlag(index.data(kCountryCode).toString());
+        flagRect = QRect(left_offs + 16*G_SCALE, top_offs + (option.rect.height() - flag->height()) / 2, flag->width(), flag->height());
+        if (flag) {
+            flag->draw(flagRect, painter);
+        }
     }
 
     double textOpacity;
@@ -59,7 +99,7 @@ void CountryItemDelegate::paint(QPainter *painter, const ItemStyleOption &option
         textOpacity = OPACITY_SEVENTY + (OPACITY_FULL - OPACITY_SEVENTY) * option.selectedOpacity();
     }
 
-    if (option.isShowLocationLoad()) {
+    if (option.isShowLocationLoad() && !lid.isMultiHopLocation() && !lid.isNoneLocation()) {
         painter->setOpacity(OPACITY_FULL);
 
         // draw a 1px 'border' around the flag to differentiate from the load circle
@@ -104,14 +144,28 @@ void CountryItemDelegate::paint(QPainter *painter, const ItemStyleOption &option
     // text
     const CountryItemDelegateCache *cache = static_cast<const CountryItemDelegateCache *>(cacheData);
     painter->setOpacity(textOpacity);
+    IndependentPixmap pixmap = cache->pixmap(CountryItemDelegateCache::kCaptionId);
+    if (lid.isNoneLocation()) {
+        pixmap.draw(left_offs + 16*G_SCALE,
+                    top_offs + (option.rect.height() - pixmap.height()) / 2, painter);
+        painter->setOpacity(textOpacity);
+        QSharedPointer<IndependentPixmap> arrowPixmap =
+            ImageResourcesSvg::instance().getIndependentPixmap("locations/ARROW_RIGHT");
+        if (arrowPixmap) {
+            const int xOffset = left_offs + option.rect.width() - 27*G_SCALE;
+            arrowPixmap->draw(xOffset - arrowPixmap->width(),
+                              top_offs + (option.rect.height() - arrowPixmap->height()) / 2,
+                              painter);
+        }
+        painter->restore();
+        return;
+    }
     QRect rc = option.rect;
     rc.adjust(56*G_SCALE, 0, 0, 0);
-    IndependentPixmap pixmap = cache->pixmap(CountryItemDelegateCache::kCaptionId);
     pixmap.draw(rc.left(), rc.top() + (rc.height() - pixmap.height()) / 2, painter);
 
     int xOffset = left_offs + option.rect.width() - 27*G_SCALE;
 
-    LocationID lid = qvariant_cast<LocationID>(index.data(kLocationId));
     if (lid.isBestLocation()) {
         if (index.data(kIs10Gbps).toBool()) {
             painter->setOpacity(textOpacity);
@@ -121,7 +175,19 @@ void CountryItemDelegate::paint(QPainter *painter, const ItemStyleOption &option
         }
     }
 
-    if (lid.isBestLocation()) {
+    if (lid.isMultiHopLocation()) {
+        painter->setOpacity(textOpacity);
+        QSharedPointer<IndependentPixmap> arrowPixmap = ImageResourcesSvg::instance().getIndependentPixmap("locations/ARROW_RIGHT");
+        arrowPixmap->draw(xOffset - arrowPixmap->width(), top_offs + (option.rect.height() - arrowPixmap->height()) / 2, painter);
+
+        QSharedPointer<IndependentPixmap> settingsPixmap =
+            ImageResourcesSvg::instance().getIndependentPixmap("login/SETTINGS_ICON");
+        if (settingsPixmap) {
+            const bool hoveringSettings = option.hoverClickableId() == (int)ClickableRect::kMultiHopSettings;
+            painter->setOpacity(hoveringSettings ? OPACITY_FULL : textOpacity);
+            settingsPixmap->draw(multiHopSettingsRect(option.rect), painter);
+        }
+    } else if (lid.isBestLocation()) {
         painter->setOpacity(textOpacity);
         QSharedPointer<IndependentPixmap> arrowPixmap = ImageResourcesSvg::instance().getIndependentPixmap("locations/ARROW_RIGHT");
         arrowPixmap->draw(xOffset - arrowPixmap->width(), top_offs + (option.rect.height() - arrowPixmap->height()) / 2, painter);
@@ -180,6 +246,8 @@ bool CountryItemDelegate::isForbiddenCursor(const QModelIndex &index) const
         return false;
 
     LocationID lid = qvariant_cast<LocationID>(index.data(kLocationId));
+    if (lid.isNoneLocation() || lid.isMultiHopLocation())
+        return false;
     if (!lid.isBestLocation())
         return (!index.model()->index(0, 0, index).isValid());  // if no child items
 
@@ -188,6 +256,14 @@ bool CountryItemDelegate::isForbiddenCursor(const QModelIndex &index) const
 
 int CountryItemDelegate::isInClickableArea(const ItemStyleOption &option, const QModelIndex &index, const QPoint &point) const
 {
+    const LocationID lid = qvariant_cast<LocationID>(index.data(kLocationId));
+    if (lid.isMultiHopLocation()) {
+        QRect rc = multiHopSettingsRect(option.rect);
+        rc.adjust(-2 * G_SCALE, -2 * G_SCALE, 2 * G_SCALE, 2 * G_SCALE);
+        if (rc.contains(point)) {
+            return (int)ClickableRect::kMultiHopSettings;
+        }
+    }
     return (int)ClickableRect::kNone;
 }
 

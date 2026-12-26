@@ -9,8 +9,8 @@ QVector<int> findRemovedLocations(const QVector<gui_locations::LocationItem *> &
     for (int ind = 0; ind < original.size(); ++ind)
     {
         LocationID lid = original[ind]->location().id;
-        // skip the best location and custom configs location
-        if (lid.isBestLocation() || lid.isCustomConfigsLocation())
+        // skip the best location, custom configs location and synthetic multi-hop row
+        if (lid.isBestLocation() || lid.isCustomConfigsLocation() || lid.isMultiHopLocation())
         {
             continue;
         }
@@ -42,8 +42,8 @@ QVector<QPair<int, int> > findChangedLocations(const QVector<gui_locations::Loca
     for (int ind = 0; ind < original.size(); ++ind)
     {
         LocationID lid = original[ind]->location().id;
-        // skip the best location and custom configs location
-        if (lid.isBestLocation() || lid.isCustomConfigsLocation())
+        // skip the best location, custom configs location and synthetic multi-hop row
+        if (lid.isBestLocation() || lid.isCustomConfigsLocation() || lid.isMultiHopLocation())
         {
             continue;
         }
@@ -72,8 +72,8 @@ QVector<int> findMovedLocations(const QVector<gui_locations::LocationItem *> &or
     for (int ind = 0; ind < original.size(); ++ind)
     {
         LocationID lid = original[ind]->location().id;
-        // skip the best location and custom configs location
-        if (lid.isBestLocation() || lid.isCustomConfigsLocation())
+        // skip the best location, custom configs location and synthetic multi-hop row
+        if (lid.isBestLocation() || lid.isCustomConfigsLocation() || lid.isMultiHopLocation())
         {
             v << ind;
             offs++;

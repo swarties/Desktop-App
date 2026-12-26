@@ -22,6 +22,7 @@ public:
     void setModel(QAbstractItemModel *model);
     void setShowLocationLoad(bool isShowLocationLoad);
     void setShowCountryFlagForCity(bool isShowCountryFlagForCity);
+    void setCustomConfigActionsEnabled(bool enabled);
     void updateScaling();
     bool isEmptyList() const { return widget_->isEmptyList(); }
 
@@ -40,8 +41,10 @@ protected:
 
 signals:
     void selected(const LocationID &lid);
+    void multiHopSettingsClicked();
     void clickedOnPremiumStarCity();
     void emptyListStateChanged(bool isEmptyList);
+    void customConfigDeleteRequested(const LocationID &lid);
 
 private slots:
     void onScrollBarActionTriggered(int action);

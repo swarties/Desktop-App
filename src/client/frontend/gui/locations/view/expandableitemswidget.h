@@ -8,6 +8,11 @@
 #include "cursorupdatehelper.h"
 #include "types/locationid.h"
 
+namespace CommonWidgets {
+class CustomMenuLineEdit;
+class IconButtonWidget;
+}
+
 namespace gui_locations {
 
 // widget where items of QAbstractItemModel are drawn, supports animated expansion
@@ -41,6 +46,8 @@ public:
     int count() const;
     void doActionOnSelectedItem();
 
+    void startInlineRename(const LocationID &lid);
+
     void updateScaling();
 
 protected:
@@ -49,11 +56,16 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
     void selected(const LocationID &lid);
+    void multiHopSettingsClicked();
     void clickedOnPremiumStarCity();
     void emptyListStateChanged(bool isEmptyList);
+    void customConfigContextMenuRequested(const LocationID &lid, const QPoint &globalPos);
+    void customConfigDeleteRequested(const LocationID &lid);
 
     // the expanding items should be visible so send this signal to LocationsView to update the scroll position.
     void expandingAnimationStarted(int top, int height);
@@ -79,6 +91,11 @@ private:
 
     QPersistentModelIndex selectedInd_;
     QRect selectedIndRect_;
+
+    QPersistentModelIndex inlineEditIndex_;
+    CommonWidgets::CustomMenuLineEdit *inlineRenameEdit_ = nullptr;
+    CommonWidgets::IconButtonWidget *inlineRenameConfirm_ = nullptr;
+    CommonWidgets::IconButtonWidget *inlineRenameCancel_ = nullptr;
 
     QPersistentModelIndex expandingItem_;
     int expandingCurrentHeight_;
@@ -109,6 +126,9 @@ private:
     void setModel(QAbstractItemModel *model);
     void resetItemsList();
     QPersistentModelIndex detectSelectedItem(const QPoint &pt, QRect *outputRect = nullptr);
+    void commitInlineRename();
+    void cancelInlineRename();
+    void updateInlineRenameGeometry();
     IItemDelegate *delegateForItem(const QPersistentModelIndex &ind);
     bool isExpandableItem(const QPersistentModelIndex &ind);
     void updateHeight();

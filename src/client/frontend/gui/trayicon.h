@@ -46,6 +46,7 @@ signals:
     void connectClick();
     void disconnectClick();
     void preferencesClick();
+    void multiHopClick();
     void showClick();
     void helpMeClick();
     void quitClick();

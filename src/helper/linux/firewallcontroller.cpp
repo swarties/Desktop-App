@@ -44,6 +44,11 @@ std::string FirewallController::buildFirewallRules(const FirewallConfig &config,
     // --- Loopback + DHCPv4 (v6 uses different ports below) ---
     in("iifname \"lo\" accept");
     out("oifname \"lo\" accept");
+    if (config.blockIpv6) {
+        // Custom Xray and multi-hop runs keep the v1 IPv6 kill policy armed across every hop.
+        in("meta nfproto ipv6 drop");
+        out("meta nfproto ipv6 drop");
+    }
     // Scoped to ipv4 — in an inet table an L4-only match would also accept IPv6 on this port pair,
     // widening the firewall beyond v4 DHCP.
     in("meta nfproto ipv4 udp sport 67-68 udp dport 67-68 accept");
@@ -109,11 +114,30 @@ std::string FirewallController::buildFirewallRules(const FirewallConfig &config,
         // This is necessary because wg packets have uid/gid of the app that created the packet, not wg itself.
         out("ip daddr " + ip + "/32 meta mark " + std::to_string(marks::kWireGuardFwMark) + " accept");
         out("ip daddr " + ip + "/32 meta mark " + std::to_string(marks::kOpenVpnFwMark) + " accept");
+        out("ip daddr " + ip + "/32 meta mark " + std::to_string(marks::kXrayFwMark) + " accept");
     }
 
     for (const auto &i : config.allowedIps) {
         in("ip saddr " + i + "/32 accept");
         out("ip daddr " + i + "/32 accept");
+    }
+    const struct passwd *servicePw = getpwnam(WS_PRODUCT_NAME_LOWER);
+    for (const auto &hop : config.hops) {
+        if (!hop.endpointIp.empty()) {
+            in("ip saddr " + hop.endpointIp + "/32 accept");
+            out("ip daddr " + hop.endpointIp + "/32 meta skgid 0 accept");
+            if (servicePw != nullptr) {
+                out("ip daddr " + hop.endpointIp + "/32 meta skuid " + std::to_string(servicePw->pw_uid) + " accept");
+            }
+            if (hop.fwmark != 0) {
+                out("ip daddr " + hop.endpointIp + "/32 meta mark " + std::to_string(hop.fwmark) + " accept");
+            }
+            out("ip daddr " + hop.endpointIp + "/32 meta skuid != 0-4294967294 accept");
+        }
+        if (!hop.interfaceName.empty()) {
+            in("iifname \"" + hop.interfaceName + "\" meta nfproto ipv4 accept");
+            out("oifname \"" + hop.interfaceName + "\" meta nfproto ipv4 accept");
+        }
     }
 
     // Drop the hotspot adapter in the disconnected state (the accept above wins when connected).

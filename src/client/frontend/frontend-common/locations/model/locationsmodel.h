@@ -43,6 +43,7 @@ class LocationsModel : public QAbstractItemModel
 public:
     // Untranslated; the GUI passes it through tr(), the CLI shows it as is.
     static constexpr const char *BEST_LOCATION_NAME = QT_TR_NOOP("Best Location");
+    static constexpr const char *MULTIHOP_LOCATION_NAME = QT_TR_NOOP("Multi-hop");
 
     explicit LocationsModel(QObject *parent = nullptr);
     virtual ~LocationsModel();
@@ -84,6 +85,7 @@ public:
     QJsonObject renamedLocations() const;
     void setRenamedLocations(const QJsonObject &obj);
     void resetRenamedLocations();
+    void forgetCustomConfigRename(const QString &filename);
 
 signals:
     void deviceNameChanged(const QString &deviceName);

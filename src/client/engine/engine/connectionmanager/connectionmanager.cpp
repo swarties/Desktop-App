@@ -6,6 +6,7 @@
 #include "attemptstrategy/iconnectionattemptstrategyfactory.h"
 #include "classifyconnecterror.h"
 #include "engine/connectionmanager/connectors/iconnectionfactory.h"
+#include "engine/connectionmanager/connectors/multihop/multihopconnection.h"
 #include "engine/connectionmanager/connectors/iconnectionplatformpolicy.h"
 #include "engine/dns/idnsconfigurator.h"
 #include "engine/networkdetectionmanager/inetworkdetectionmanager.h"
@@ -535,6 +536,17 @@ void ConnectionManager::onConnectionInterfaceUpdated(const QString &interfaceNam
     emit interfaceUpdated(interfaceName);
 }
 
+void ConnectionManager::onConnectionMultiHopProgress()
+{
+    if (!isSenderCurrentConnector()) {
+        return;
+    }
+    if (!isAttemptActive()) {
+        return;
+    }
+    emit multiHopProgress();
+}
+
 void ConnectionManager::onConnectionUserInputRequired(UserInputType type)
 {
     if (!isSenderCurrentConnector()) {
@@ -779,6 +791,10 @@ void ConnectionManager::onHostnamesResolved()
         qCDebug(LOG_CONNECTION) << "ConnectionManager::onHostnamesResolved(), ignored in state" << state_;
         return;
     }
+    if (isConnectorPreparing_ || isConnectorDialed_) {
+        qCDebug(LOG_CONNECTION) << "ConnectionManager::onHostnamesResolved(), prepare already in progress or dialed, ignored";
+        return;
+    }
 
     bIgnoreConnectionErrors_ = false;
 
@@ -855,6 +871,7 @@ void ConnectionManager::onHostnamesResolved()
         }
     }
 
+    isConnectorPreparing_ = true;
     connector_->prepare(currentConnectionDescr_, env);
 }
 
@@ -874,6 +891,7 @@ void ConnectionManager::onConnectionPrepared()
         qCDebug(LOG_CONNECTION) << "ConnectionManager::onConnectionPrepared(), already dialed, ignored";
         return;
     }
+    isConnectorPreparing_ = false;
 
     // A non-null tunnel DNS readback means the connector's config carries its own DNS (WireGuard);
     // the emitted list feeds the firewall whitelist before the dial. The endpoint comes from the
@@ -900,6 +918,7 @@ void ConnectionManager::onConnectionPrepareFailed(ConnectError err)
         qCDebug(LOG_CONNECTION) << "ConnectionManager::onConnectionPrepareFailed(), ignored";
         return;
     }
+    isConnectorPreparing_ = false;
     // A prepareFailed already queued when e.g. a user disconnect lands must not hard-stop; the
     // queued disconnected() completes that path instead.
     if (!isAttemptActive()) {
@@ -990,8 +1009,15 @@ void ConnectionManager::recreateConnector(types::Protocol protocol)
     }
     SAFE_DELETE_LATER(connector_);
 
-    connector_ = connectionFactory_->createConnection(protocol, this, lastRequest_);
+    if (lastRequest_.hopRequests.size() > 1) {
+        connector_ = new MultiHopConnection(this, protocol, lastRequest_, connectionFactory_.data(),
+                                            attemptStrategyFactory_.data(),
+                                            isFirewallAlwaysOnPlusEnabled_, platformPolicy_->isLockdownMode());
+    } else {
+        connector_ = connectionFactory_->createConnection(protocol, this, lastRequest_);
+    }
     isConnectorDialed_ = false;
+    isConnectorPreparing_ = false;
 
     connect(connector_, &IConnection::prepared, this, &ConnectionManager::onConnectionPrepared, Qt::QueuedConnection);
     connect(connector_, &IConnection::prepareFailed, this, &ConnectionManager::onConnectionPrepareFailed, Qt::QueuedConnection);
@@ -1002,6 +1028,7 @@ void ConnectionManager::recreateConnector(types::Protocol protocol)
     connect(connector_, &IConnection::error, this, &ConnectionManager::onConnectionError, Qt::QueuedConnection);
     connect(connector_, &IConnection::statisticsUpdated, this, &ConnectionManager::onConnectionStatisticsUpdated, Qt::QueuedConnection);
     connect(connector_, &IConnection::interfaceUpdated, this, &ConnectionManager::onConnectionInterfaceUpdated, Qt::QueuedConnection);
+    connect(connector_, &IConnection::multiHopProgress, this, &ConnectionManager::onConnectionMultiHopProgress, Qt::DirectConnection);
 
     currentProtocol_ = protocol;
 }
@@ -1136,6 +1163,11 @@ bool ConnectionManager::isAllowFirewallAfterConnectionRuntime() const
 types::Protocol ConnectionManager::currentProtocol() const
 {
     return currentProtocol_;
+}
+
+QVector<ConnectedHop> ConnectionManager::getConnectedHops() const
+{
+    return connector_ ? connector_->connectedHops() : QVector<ConnectedHop>();
 }
 
 void ConnectionManager::updateConnectionSettings(const types::ConnectionSettings &connectionSettings,

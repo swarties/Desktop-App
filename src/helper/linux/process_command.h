@@ -17,6 +17,10 @@ std::string startWireGuard(const std::string &pars);
 std::string stopWireGuard(const std::string &pars);
 std::string configureWireGuard(const std::string &pars);
 std::string getWireGuardStatus(const std::string &pars);
+std::string startXray(const std::string &pars);
+std::string stopXray(const std::string &pars);
+std::string getXrayStatus(const std::string &pars);
+std::string resolveHopHostname(const std::string &pars);
 std::string checkFirewallState(const std::string &pars);
 std::string clearFirewallRules(const std::string &pars);
 std::string setFirewallRules(const std::string &pars);
@@ -42,6 +46,10 @@ static const std::map<const HelperCommand, std::function<std::string(const std::
     { HelperCommand::stopWireGuard, stopWireGuard },
     { HelperCommand::configureWireGuard, configureWireGuard },
     { HelperCommand::getWireGuardStatus, getWireGuardStatus },
+    { HelperCommand::startXray, startXray },
+    { HelperCommand::stopXray, stopXray },
+    { HelperCommand::getXrayStatus, getXrayStatus },
+    { HelperCommand::resolveHopHostname, resolveHopHostname },
     { HelperCommand::startCtrld, startCtrld },
     { HelperCommand::checkFirewallState, checkFirewallState },
     { HelperCommand::clearFirewallRules, clearFirewallRules },

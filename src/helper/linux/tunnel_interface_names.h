@@ -11,4 +11,6 @@ namespace TunnelInterfaceNames
 inline constexpr const char *kWireGuard = "utun420";
 inline constexpr const char *kOpenVpn = "tun420";
 inline constexpr const char *kXray = "xray0";
+// Keep in sync with multihop::kMaxHops (routes_manager/multihop_policy.h).
+inline constexpr int kMaxHops = 8;
 }

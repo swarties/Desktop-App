@@ -9,12 +9,16 @@
 
 #include "backend/preferences/preferences.h"
 #include "commonwidgets/custommenulineedit.h"
-#include "configfooterinfo.h"
+#include "customconfigaddbar.h"
 #include "locations/locationsmodel_manager.h"
 #include "staticipdeviceinfo.h"
 #include "upgradebanner.h"
 #include "widgetswitcher.h"
 
+
+class Backend;
+class MultiHopChainPane;
+class QScrollArea;
 
 namespace GuiLocations {
 
@@ -23,7 +27,7 @@ class LocationsTab : public QWidget
 {
     Q_OBJECT
 public:
-    explicit LocationsTab(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager);
+    explicit LocationsTab(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager, Backend *backend = nullptr);
 
     int unscaledHeightOfItemViewport();
     int getCountVisibleItems();
@@ -48,9 +52,11 @@ protected:
 signals:
     void selected(LocationID id);
     void clickedOnPremiumStarCity();
+    void multiHopActivateRequested();
+    void multiHopConfigureRequested();
     void addStaticIpClicked();
-    void clearCustomConfigClicked();
     void addCustomConfigClicked();
+    void customConfigDeleteRequested(const LocationID &lid);
     void upgradeBannerClicked();
 
 public slots:
@@ -58,31 +64,36 @@ public slots:
     void onClickConfiguredLocations();
     void onClickStaticIpsLocations();
     void onClickFavoriteLocations();
+    void onClickMultiHopLocations();
     void onClickSearchLocations();
     void onSearchFilterChanged(const QString &filter);
     void onLocationsKeyPressed(QKeyEvent *event);
 
 private slots:
     void onDeviceNameChanged(const QString &deviceName);
-    void onAddCustomConfigClicked();
     void onAppSkinChanged(APP_SKIN s);
     void onLocationSelected(const LocationID &lid);
     void onClickedOnPremiumStarCity();
     void onLanguageChanged();
+    void onMultiHopChainApplied();
 
 private:
     Preferences *preferences_;
     gui_locations::LocationsModelManager *locationsModelManager_;
+    Backend *backend_;
 
     WidgetSwitcher *widgetAllLocations_;
     WidgetSwitcher *widgetConfiguredLocations_;
     WidgetSwitcher *widgetStaticIpsLocations_;
     WidgetSwitcher *widgetFavoriteLocations_;
     WidgetSwitcher *widgetSearchLocations_;
+    QScrollArea *multiHopScroll_;
+    MultiHopChainPane *widgetMultiHop_;
+    bool pendingMultiHopActivate_ = false;
 
     // ribbons
     StaticIPDeviceInfo *staticIPDeviceInfo_;
-    ConfigFooterInfo *configFooterInfo_;
+    CustomConfigAddBar *addCustomConfigBar_;
     UpgradeBanner *upgradeBanner_;
 
     LOCATION_TAB curTab_;

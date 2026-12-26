@@ -4,6 +4,8 @@
 #include <QVariantAnimation>
 #include "widgetlocations/locationstab.h"
 
+class Backend;
+
 namespace gui_locations
 {
     class LocationsModelManager;
@@ -13,7 +15,7 @@ class LocationsWindow : public QWidget
 {
     Q_OBJECT
 public:
-    explicit LocationsWindow(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager);
+    explicit LocationsWindow(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager, Backend *backend = nullptr);
 
     int tabAndFooterHeight() const;
 
@@ -37,10 +39,12 @@ public slots:
 signals:
     void heightChanged();
     void selected(const LocationID &lid);
+    void multiHopActivateRequested();
+    void multiHopConfigureRequested();
     void clickedOnPremiumStarCity();
     void addStaticIpClicked();
-    void clearCustomConfigClicked();
     void addCustomConfigClicked();
+    void customConfigDeleteRequested(const LocationID &lid);
     void upgradeBannerClicked();
 
 protected:

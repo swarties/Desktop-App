@@ -25,7 +25,8 @@ std::vector<std::string> getOpenVpnExeNames();
 
 namespace OvpnMgmt {
 
-bool waitAndRelaxPerms(uid_t clientUid, pid_t ovpnPid, const std::string &logPath, std::string &outDetail)
+bool waitAndRelaxPerms(uid_t clientUid, pid_t ovpnPid, const std::string &logPath,
+                       const std::string &mgmtSocket, std::string &outDetail)
 {
     WS_DEBUG_TRACE_SCOPE("OvpnMgmt::waitAndRelaxPerms");
     outDetail.clear();
@@ -34,14 +35,14 @@ bool waitAndRelaxPerms(uid_t clientUid, pid_t ovpnPid, const std::string &logPat
     // longer wait is safe and is far better than failing a connect that would otherwise succeed.
     for (int i = 0; i < 1000; ++i) {   // ~10s
         struct stat st;
-        if (stat(WS_OVPN_MGMT_SOCKET, &st) == 0 && S_ISSOCK(st.st_mode)) {
+        if (stat(mgmtSocket.c_str(), &st) == 0 && S_ISSOCK(st.st_mode)) {
             // chown before chmod: narrowing to 0600 first would briefly lock the client out while the
             // socket is still root-owned.
-            if (chown(WS_OVPN_MGMT_SOCKET, clientUid, (gid_t)-1) != 0) {
+            if (chown(mgmtSocket.c_str(), clientUid, (gid_t)-1) != 0) {
                 spdlog::error("Could not chown OpenVPN management socket: {}", IO::strerror(errno));
                 return false;
             }
-            if (chmod(WS_OVPN_MGMT_SOCKET, 0600) != 0) {
+            if (chmod(mgmtSocket.c_str(), 0600) != 0) {
                 spdlog::error("Could not chmod OpenVPN management socket: {}", IO::strerror(errno));
                 return false;
             }

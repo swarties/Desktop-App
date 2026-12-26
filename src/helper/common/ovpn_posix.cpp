@@ -95,20 +95,49 @@ static std::string rewriteForDco(const std::string &config)
 
 #endif
 
+InstancePaths instancePathsFor(const std::string &deviceName)
+{
+#if defined(__linux__)
+    const std::string defaultName = TunnelInterfaceNames::kOpenVpn;
+#else
+    const std::string defaultName = "tun";
+#endif
+    const std::string iface = deviceName.empty() ? defaultName : deviceName;
+    const bool isDefault = (iface == defaultName);
+    InstancePaths paths;
+    paths.deviceName = iface;
+    paths.configPath = isDefault ? std::string(WS_OVPN_FILE_DIR "/config.ovpn")
+                                 : std::string(WS_OVPN_FILE_DIR "/config-") + iface + ".ovpn";
+    paths.logPath = isDefault ? std::string(logPath())
+                              : std::string(WS_OVPN_FILE_DIR "/openvpn-") + iface + ".log";
+    paths.mgmtSocket = isDefault ? std::string(WS_OVPN_MGMT_SOCKET)
+                                 : std::string(WS_OVPN_MGMT_SOCKET) + "." + iface;
+    return paths;
+}
+
 bool writeOVPNFile(const std::string &dnsScript, const std::string &config, const std::string &httpProxy,
                    unsigned int httpPort, const std::string &socksProxy, unsigned int socksPort,
                    const std::string &mgmtClientUser, std::vector<std::string> &extraArgs)
 {
+    return writeOVPNFile(dnsScript, config, httpProxy, httpPort, socksProxy, socksPort, mgmtClientUser,
+                         instancePathsFor(""), extraArgs);
+}
+
+bool writeOVPNFile(const std::string &dnsScript, const std::string &config, const std::string &httpProxy,
+                   unsigned int httpPort, const std::string &socksProxy, unsigned int socksPort,
+                   const std::string &mgmtClientUser, const InstancePaths &paths,
+                   std::vector<std::string> &extraArgs)
+{
     // open()'s mode is ignored on pre-existing files; unlink first to force the intended perms.
     // Unlinking before filterConfig also ensures a rejected config never leaves a stale file behind.
-    unlink(WS_OVPN_FILE_DIR "/config.ovpn");
+    unlink(paths.configPath.c_str());
     // --log truncates, and unlinking first keeps the file 0600 even if a previous run widened it.
-    unlink(logPath());
+    unlink(paths.logPath.c_str());
 
     // Remove any stale management socket so OpenVPN re-creates it fresh. The socket lives in the
     // root-owned directory, so only root can create it here — a non-root process cannot pre-create
     // it to impersonate OpenVPN's management interface.
-    unlink(WS_OVPN_MGMT_SOCKET);
+    unlink(paths.mgmtSocket.c_str());
 
     std::string filtered;
 #if defined(__linux__)
@@ -119,7 +148,7 @@ bool writeOVPNFile(const std::string &dnsScript, const std::string &config, cons
         return false;
     }
 
-    int fd = open(WS_OVPN_FILE_DIR "/config.ovpn", O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    int fd = open(paths.configPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR);
     if (fd < 0) {
         spdlog::error("Could not open config for writing");
         return false;
@@ -133,7 +162,7 @@ bool writeOVPNFile(const std::string &dnsScript, const std::string &config, cons
     close(fd);
 
     // OpenVPN runs as root and appends. Creating the file here fixes the mode at 0600; --log truncates.
-    const int logFd = open(logPath(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    const int logFd = open(paths.logPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR);
     if (logFd < 0) {
         spdlog::error("Could not create OpenVPN log: {}", IO::strerror(errno));
         return false;
@@ -163,9 +192,9 @@ bool writeOVPNFile(const std::string &dnsScript, const std::string &config, cons
 #else
         // A fixed name, so NetworkManager's drop-in can leave it unmanaged (see tunnel_interface_names.h).
         // The "tun" prefix tells OpenVPN the device type, as the generic "tun" did.
-        "--dev", TunnelInterfaceNames::kOpenVpn,
+        "--dev", paths.deviceName,
 #endif
-        "--management", WS_OVPN_MGMT_SOCKET, "unix",
+        "--management", paths.mgmtSocket, "unix",
         "--management-query-passwords",
         "--management-hold",
         "--verb", "3",

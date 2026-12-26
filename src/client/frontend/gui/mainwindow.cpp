@@ -1,19 +1,34 @@
 #include "mainwindow.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QCursor>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QComboBox>
+#include <QCheckBox>
 #include <QFileDialog>
+#include <QFormLayout>
+#include <QSet>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QMouseEvent>
+#include <QMenu>
 #include <QScreen>
 #include <QStyleHints>
 #include <QThread>
 #include <QTimer>
 #include <QWindow>
 #include <QWidgetAction>
+#include <functional>
 
 #if defined(Q_OS_MACOS)
 #include <QPermission>
@@ -24,13 +39,16 @@
 #include "application/windscribeapplication.h"
 #include "backend/persistentstate.h"
 #include "commongraphics/commongraphics.h"
+#include "dialogs/customconfigdialogs.h"
 #include "dpiscalemanager.h"
+#include "graphicresources/fontmanager.h"
 #include "graphicresources/imageresourcespng.h"
 #include "graphicresources/imageresourcessvg.h"
 #include "languagecontroller.h"
 #include "launchonstartup/launchonstartup.h"
 #include "locations/locationsmodel_roles.h"
 #include "mainwindowstate.h"
+#include "multihop/multihopchainpane.h"
 #include "multipleaccountdetection/multipleaccountdetectionfactory.h"
 #include "showingdialogstate.h"
 #include "themecontroller.h"
@@ -171,20 +189,47 @@ MainWindow::MainWindow() :
     notificationsController_.connect(backend_, &Backend::notificationsChanged, &notificationsController_, &NotificationsController::updateNotifications);
     connect(this, &MainWindow::wireGuardKeyLimitUserResponse, backend_, &Backend::wireGuardKeyLimitUserResponse);
 
-    locationsWindow_ = new LocationsWindow(this, backend_->getPreferences(), backend_->locationsModelManager());
+    locationsWindow_ = new LocationsWindow(this, backend_->getPreferences(), backend_->locationsModelManager(), backend_);
     connect(locationsWindow_, &LocationsWindow::selected, this, &MainWindow::onLocationSelected);
     connect(locationsWindow_, &LocationsWindow::clickedOnPremiumStarCity, this, &MainWindow::onClickedOnPremiumStarCity);
     connect(locationsWindow_, &LocationsWindow::addStaticIpClicked, this, &MainWindow::onLocationsAddStaticIpClicked);
-    connect(locationsWindow_, &LocationsWindow::clearCustomConfigClicked, this, &MainWindow::onLocationsClearCustomConfigClicked);
     connect(locationsWindow_, &LocationsWindow::addCustomConfigClicked, this, &MainWindow::onLocationsAddCustomConfigClicked);
+    connect(locationsWindow_, &LocationsWindow::customConfigDeleteRequested, this, &MainWindow::onCustomConfigDeleteRequested);
     connect(locationsWindow_, &LocationsWindow::upgradeBannerClicked, this, &MainWindow::onLocationsUpgradeBannerClicked);
+    connect(locationsWindow_, &LocationsWindow::multiHopActivateRequested, this, &MainWindow::onLocationsMultiHopActivateRequested);
+    connect(locationsWindow_, &LocationsWindow::multiHopConfigureRequested, this, &MainWindow::onLocationsMultiHopConfigureRequested);
+    connect(backend_, &Backend::multiHopChainChanged, this, [this]() {
+        if (!multiHopSelected_ || !backend_->isMultiHopActive() || backend_->multiHopChain().size() < 2) {
+            return;
+        }
+        updateMultiHopConnectWindowDisplay();
+        if (!backend_->isDisconnected()) {
+            restartMultiHopAfterDisconnect_ = true;
+            backend_->sendDisconnect(DISCONNECTED_BY_USER);
+        } else if (selectedLocation_) {
+            selectedLocation_->set(backend_->multiHopChain().first());
+            if (selectedLocation_->isValid()) {
+                PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
+            }
+        }
+    });
+    connect(backend_, &Backend::multiHopActiveChanged, this, [this](bool active) {
+        if (!active) {
+            restartMultiHopAfterDisconnect_ = false;
+            if (multiHopSelected_) {
+                multiHopSelected_ = false;
+                if (selectedLocation_ && selectedLocation_->isValid() && mainWindowController_) {
+                    updateConnectWindowLocationDisplay();
+                }
+            }
+        }
+    });
     locationsWindow_->setShowLocationLoad(backend_->getPreferences()->isShowLocationLoad());
     connect(backend_->getPreferences(), &Preferences::showLocationLoadChanged, locationsWindow_, &LocationsWindow::setShowLocationLoad);
 
     connect(backend_->getPreferences(), &Preferences::isAutoConnectChanged, this, &MainWindow::onAutoConnectUpdated);
     connect(backend_->getPreferences(), &Preferences::customConfigNeedsUpdate, this, &MainWindow::onPreferencesCustomConfigPathNeedsUpdate);
     connect(backend_->getPreferences(), &Preferences::isShowNotificationsChanged, this, &MainWindow::onPreferencesShowNotificationsChanged);
-
     localIpcServer_ = new LocalIPCServer(backend_, this);
     connect(localIpcServer_, &LocalIPCServer::connectToLocation, this, &MainWindow::onIpcConnect);
     connect(localIpcServer_, &LocalIPCServer::attemptLogin, this, &MainWindow::onLoginClick);
@@ -259,6 +304,7 @@ MainWindow::MainWindow() :
     connect(mainWindowController_->getConnectWindow(), &ConnectWindow::ConnectWindowItem::unpinIp, this, &MainWindow::onUnpinIp);
 
     connect(mainWindowController_->getConnectWindow(), &ConnectWindow::ConnectWindowItem::locationTabClicked, this, &MainWindow::onConnectWindowLocationTabClicked);
+    connect(mainWindowController_->getConnectWindow(), &ConnectWindow::ConnectWindowItem::locationSettingsClicked, this, &MainWindow::onConnectWindowLocationSettingsClicked);
     connect(mainWindowController_->getConnectWindow(), &ConnectWindow::ConnectWindowItem::searchFilterChanged, this, &MainWindow::onConnectWindowSearchFilterChanged);
     connect(mainWindowController_->getConnectWindow(), &ConnectWindow::ConnectWindowItem::locationsKeyPressed, this, &MainWindow::onConnectWindowLocationsKeyPressed);
 
@@ -390,6 +436,7 @@ MainWindow::MainWindow() :
     connect(trayIcon_, &TrayIcon::connectClick, this, &MainWindow::onConnectWindowConnectClick);
     connect(trayIcon_, &TrayIcon::disconnectClick, this, &MainWindow::onConnectWindowConnectClick);
     connect(trayIcon_, &TrayIcon::preferencesClick, this, &MainWindow::onTrayPreferences);
+    connect(trayIcon_, &TrayIcon::multiHopClick, this, &MainWindow::onTrayMultiHop);
     connect(trayIcon_, &TrayIcon::showClick, this, &MainWindow::onTrayShow);
     connect(trayIcon_, &TrayIcon::helpMeClick, this, &MainWindow::onTrayHelpMe);
     connect(trayIcon_, &TrayIcon::quitClick, this, &MainWindow::onTrayQuit);
@@ -1609,12 +1656,14 @@ void MainWindow::selectLocation(const LocationID &lid, const types::Protocol &pr
 {
     qCDebug(LOG_USER) << "Location selected:" << lid.getHashString();
 
+    multiHopSelected_ = false;
+    if (backend_->isMultiHopActive()) {
+        backend_->setMultiHopActive(false);
+    }
     selectedLocation_->set(lid);
     PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
     if (selectedLocation_->isValid()) {
-        mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                      selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                      selectedLocation_->locationdId().isCustomConfigsLocation());
+        updateConnectWindowLocationDisplay();
         mainWindowController_->collapseLocations();
 
         if (protocol.isValid()) {
@@ -1654,6 +1703,116 @@ void MainWindow::selectLocation(const LocationID &lid, const types::Protocol &pr
     }
 }
 
+void MainWindow::onLocationsMultiHopActivateRequested()
+{
+    selectMultiHop();
+}
+
+void MainWindow::onLocationsMultiHopConfigureRequested()
+{
+    if (mainWindowController_) {
+        mainWindowController_->getConnectWindow()->setLocationTab(LOCATION_TAB_MULTIHOP_LOCATIONS);
+    }
+}
+
+QString MainWindow::multiHopSummary() const
+{
+    if (!backend_) {
+        return QString();
+    }
+    QStringList names;
+    const QVector<LocationID> chain = backend_->multiHopChain();
+    for (const LocationID &id : chain) {
+        QString display;
+        if (backend_->locationsModelManager()) {
+            const QModelIndex idx = backend_->locationsModelManager()->getIndexByLocationId(id);
+            if (idx.isValid()) {
+                display = idx.data(Qt::DisplayRole).toString();
+                const QString nick = idx.data(gui_locations::kDisplayNickname).toString();
+                if (!nick.isEmpty() && nick.compare(display, Qt::CaseInsensitive) != 0) {
+                    display += QStringLiteral(" - ") + nick;
+                }
+            }
+        }
+        if (display.isEmpty()) {
+            display = id.getHashString();
+        }
+        names << display;
+    }
+    return names.join(QStringLiteral(" → "));
+}
+
+void MainWindow::updateConnectWindowLocationDisplay()
+{
+    if (!mainWindowController_ || !selectedLocation_) {
+        return;
+    }
+    const bool valid = selectedLocation_->isValid();
+    const LocationID lid = selectedLocation_->locationdId();
+    QString first = selectedLocation_->firstName();
+    QString second = selectedLocation_->secondName();
+    const bool customConfig = valid && lid.isCustomConfigsLocation();
+    const bool hideProtocol = !valid || customConfig;
+    LOCATION_TAB settingsTab = LOCATION_TAB_NONE;
+
+    if (valid) {
+        if (lid.isBestLocation()) {
+            first = tr("Best Location");
+            second = second.isEmpty() ? QString() : QStringLiteral("| ") + second;
+        } else if (customConfig) {
+            const QString configName = selectedLocation_->firstName();
+            first = tr("Custom");
+            second = configName.isEmpty() ? QString() : QStringLiteral("| ") + configName;
+            settingsTab = LOCATION_TAB_CONFIGURED_LOCATIONS;
+        } else if (lid.isStaticIpsLocation()) {
+            first = tr("Static IP");
+            second = QStringLiteral("| ") + selectedLocation_->firstName();
+            if (!selectedLocation_->secondName().isEmpty()) {
+                second += QStringLiteral(" - ") + selectedLocation_->secondName();
+            }
+        }
+    }
+
+    mainWindowController_->getConnectWindow()->updateLocationInfo(
+        first, second, selectedLocation_->countryCode(), selectedLocation_->pingTime(), hideProtocol, settingsTab);
+}
+
+void MainWindow::updateMultiHopConnectWindowDisplay()
+{
+    if (!multiHopSelected_ || !mainWindowController_) {
+        return;
+    }
+    const int serverCount = backend_ ? backend_->multiHopChain().size() : 0;
+    const QString serverText = serverCount == 1 ? tr("| 1 server") : tr("| %1 servers").arg(serverCount);
+    mainWindowController_->getConnectWindow()->updateLocationInfo(
+        tr("Multi-hop"), serverText, QString(), PingTime::NO_PING_INFO, true, LOCATION_TAB_MULTIHOP_LOCATIONS);
+}
+
+void MainWindow::selectMultiHop()
+{
+    if (!backend_ || !selectedLocation_ || !mainWindowController_) {
+        return;
+    }
+    const QVector<LocationID> chain = backend_->multiHopChain();
+    if (chain.size() < 2) {
+        return;
+    }
+    isCliInitiatedConnection_ = false;
+    multiHopSelected_ = true;
+    backend_->setMultiHopActive(true);
+    selectedLocation_->set(chain.first());
+    if (!selectedLocation_->isValid()) {
+        multiHopSelected_ = false;
+        backend_->setMultiHopActive(false);
+        return;
+    }
+    PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
+    updateMultiHopConnectWindowDisplay();
+    mainWindowController_->getConnectWindow()->setLocationTab(LOCATION_TAB_ALL_LOCATIONS);
+    mainWindowController_->collapseLocations();
+    backend_->sendConnect(selectedLocation_->locationdId());
+}
+
 void MainWindow::onClickedOnPremiumStarCity()
 {
     openUpgradeExternalWindow();
@@ -1664,22 +1823,292 @@ void MainWindow::onLocationsAddStaticIpClicked()
     openStaticIpExternalWindow();
 }
 
-void MainWindow::onLocationsClearCustomConfigClicked()
-{
-    if (selectedLocation_->locationdId().isCustomConfigsLocation() && backend_->currentConnectState() != CONNECT_STATE_DISCONNECTED) {
-        backend_->sendDisconnect();
-    }
-    backend_->getPreferences()->setCustomOvpnConfigsPath(QString());
-}
-
 void MainWindow::onLocationsAddCustomConfigClicked()
 {
+    showCustomConfigImportMenu();
+}
+
+void MainWindow::showCustomConfigImportMenu()
+{
+    enum MenuAction {
+        ACTION_ENTER_URI = 100,
+        ACTION_IMPORT_FILE,
+        ACTION_CHOOSE_FOLDER
+    };
+
+    QMenu menu;
+    menu.setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    menu.setAttribute(Qt::WA_TranslucentBackground);
+    menu.setFont(FontManager::instance().getFont(14, QFont::Normal));
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu { background-color: #121A26; color: #FFFFFF;"
+        " border: 1px solid rgba(255, 255, 255, 38); border-radius: 8px; padding: 6px; }"
+        "QMenu::item { color: #FFFFFF; background: transparent;"
+        " padding: 9px 20px 9px 12px; margin: 1px 0px; border-radius: 4px; }"
+        "QMenu::item:selected { background-color: rgba(255, 255, 255, 18); }"
+        "QMenu::item:disabled { color: rgba(255, 255, 255, 90); }"
+        "QMenu::separator { height: 1px; background: rgba(255, 255, 255, 28);"
+        " margin: 6px 4px; }"));
+    const auto addAction = [&menu](const QString &text, int actionId) {
+        QAction *action = menu.addAction(text);
+        action->setData(actionId);
+        action->setFont(FontManager::instance().getFont(14, QFont::Normal));
+    };
+#if defined(Q_OS_LINUX)
+    addAction(tr("Paste URI or JSON..."), ACTION_ENTER_URI);
+#endif
+    addAction(tr("Import File..."), ACTION_IMPORT_FILE);
+    menu.addSeparator();
+    addAction(tr("Change Configs Folder..."), ACTION_CHOOSE_FOLDER);
+
+    QAction *picked = menu.exec(QCursor::pos());
+    if (picked == nullptr) {
+        return;
+    }
+
+    switch (picked->data().toInt()) {
+    case ACTION_ENTER_URI: {
+        CustomConfigDialogs::UriInput input;
+        ShowingDialogState::instance().setCurrentlyShowingExternalDialog(true);
+        const bool ok = CustomConfigDialogs::promptUri(this, &input);
+        ShowingDialogState::instance().setCurrentlyShowingExternalDialog(false);
+        if (!ok) {
+            return;
+        }
+        const QString baseName = input.name.isEmpty()
+            ? CustomConfigDialogs::deriveConfigBaseName(input.content)
+            : CustomConfigDialogs::sanitizeConfigBaseName(input.name);
+        QByteArray data = input.content.trimmed().toUtf8();
+        if (!data.endsWith('\n')) {
+            data.append('\n');
+        }
+        saveCustomConfigContent(baseName, QStringLiteral("uri"), data);
+        break;
+    }
+    case ACTION_IMPORT_FILE: {
+        ShowingDialogState::instance().setCurrentlyShowingExternalDialog(true);
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Import Custom Config"), QString(),
+#if defined(Q_OS_LINUX)
+            tr("Custom configs (*.ovpn *.conf *.json *.uri *.txt *.vless *.vmess *.trojan *.ss)"));
+#else
+            tr("Custom configs (*.ovpn *.conf)"));
+#endif
+        ShowingDialogState::instance().setCurrentlyShowingExternalDialog(false);
+        if (!path.isEmpty()) {
+            importCustomConfigFile(path);
+        }
+        break;
+    }
+    case ACTION_CHOOSE_FOLDER:
+        chooseCustomConfigFolder();
+        break;
+    default:
+        break;
+    }
+}
+
+void MainWindow::chooseCustomConfigFolder()
+{
     ShowingDialogState::instance().setCurrentlyShowingExternalDialog(true);
-    QString path = QFileDialog::getExistingDirectory(
+    const QString path = QFileDialog::getExistingDirectory(
         this, tr("Select Custom Config Folder"), "", QFileDialog::ShowDirsOnly);
     ShowingDialogState::instance().setCurrentlyShowingExternalDialog(false);
-
     checkCustomConfigPath(path);
+}
+
+QString MainWindow::resolveCustomConfigDirectory()
+{
+    if (!backend_ || !backend_->getPreferences()) {
+        return QString();
+    }
+
+    QString dir = backend_->getPreferences()->customOvpnConfigsPath();
+    if (dir.isEmpty()) {
+        const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (appData.isEmpty()) {
+            return QString();
+        }
+        dir = appData + QStringLiteral("/custom_configs");
+    }
+
+    QDir qdir(dir);
+    const bool existed = qdir.exists();
+    if (!existed && !qdir.mkpath(QStringLiteral("."))) {
+        return QString();
+    }
+    if (!existed) {
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    }
+
+    if (backend_->getPreferences()->customOvpnConfigsPath() != dir) {
+        backend_->getPreferences()->setCustomOvpnConfigsPath(dir);
+    }
+    return dir;
+}
+
+void MainWindow::showCustomConfigError(const QString &message)
+{
+    GeneralMessageController::instance().showMessage(
+        "WARNING_YELLOW", tr("Custom Config"), message, GeneralMessageController::tr(GeneralMessageController::kOk));
+}
+
+bool MainWindow::saveCustomConfigContent(const QString &baseName, const QString &extension, const QByteArray &content)
+{
+    const QString dir = resolveCustomConfigDirectory();
+    if (dir.isEmpty()) {
+        showCustomConfigError(tr("Could not create the custom configs directory."));
+        return false;
+    }
+
+    QDir qdir(dir);
+    const QString suffix = extension.isEmpty() ? QString() : QStringLiteral(".") + extension;
+    QString targetPath;
+    for (int i = 1; i <= 9999; ++i) {
+        const QString suffixName = i == 1 ? baseName : QStringLiteral("%1-%2").arg(baseName).arg(i);
+        const QString candidate = qdir.filePath(suffixName + suffix);
+        if (!QFileInfo::exists(candidate)) {
+            targetPath = candidate;
+            break;
+        }
+    }
+    if (targetPath.isEmpty()) {
+        showCustomConfigError(tr("Could not choose a filename for the custom config."));
+        return false;
+    }
+
+    QSaveFile file(targetPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        showCustomConfigError(tr("Could not save the custom config."));
+        return false;
+    }
+    if (file.write(content) != content.size() || !file.commit()) {
+        showCustomConfigError(tr("Could not save the custom config."));
+        return false;
+    }
+    QFile::setPermissions(targetPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    qCInfo(LOG_BASIC) << "Saved custom config" << QFileInfo(targetPath).fileName();
+    return true;
+}
+
+bool MainWindow::importCustomConfigFile(const QString &sourcePath)
+{
+    const QFileInfo sourceInfo(sourcePath);
+    if (!sourceInfo.exists() || !sourceInfo.isFile()) {
+        showCustomConfigError(tr("The selected file does not exist."));
+        return false;
+    }
+
+    static const QSet<QString> supportedExtensions = {
+        QStringLiteral("ovpn"), QStringLiteral("conf"), QStringLiteral("json"),
+        QStringLiteral("uri"), QStringLiteral("txt"), QStringLiteral("vless"),
+        QStringLiteral("vmess"), QStringLiteral("trojan"), QStringLiteral("ss")
+    };
+    const QString extension = sourceInfo.suffix().toLower();
+    if (!supportedExtensions.contains(extension)) {
+        showCustomConfigError(tr("Unsupported config file type."));
+        return false;
+    }
+#if !defined(Q_OS_LINUX)
+    static const QSet<QString> xrayExtensions = {
+        QStringLiteral("json"), QStringLiteral("uri"), QStringLiteral("txt"),
+        QStringLiteral("vless"), QStringLiteral("vmess"), QStringLiteral("trojan"), QStringLiteral("ss")
+    };
+    if (xrayExtensions.contains(extension)) {
+        showCustomConfigError(tr("Xray custom configs are only supported on Linux."));
+        return false;
+    }
+#endif
+    if (sourceInfo.size() > 512 * 1024) {
+        showCustomConfigError(tr("Config file is too large (maximum 512 KB)."));
+        return false;
+    }
+
+    const QString dir = resolveCustomConfigDirectory();
+    if (dir.isEmpty()) {
+        showCustomConfigError(tr("Could not create the custom configs directory."));
+        return false;
+    }
+
+    QDir targetDir(dir);
+    if (targetDir.canonicalPath() == sourceInfo.absoluteDir().canonicalPath()) {
+        return true;
+    }
+
+    QFile source(sourcePath);
+    if (!source.open(QIODevice::ReadOnly)) {
+        showCustomConfigError(tr("Could not read the selected config file."));
+        return false;
+    }
+    const QByteArray bytes = source.read(512 * 1024 + 1);
+    if (bytes.size() > 512 * 1024) {
+        showCustomConfigError(tr("Config file is too large (maximum 512 KB)."));
+        return false;
+    }
+    if (bytes.trimmed().isEmpty()) {
+        showCustomConfigError(tr("The selected config file is empty."));
+        return false;
+    }
+
+    const QString baseName = CustomConfigDialogs::sanitizeConfigBaseName(sourceInfo.completeBaseName());
+    return saveCustomConfigContent(baseName, extension, bytes);
+}
+
+void MainWindow::onCustomConfigDeleteRequested(const LocationID &lid)
+{
+    if (!backend_ || !backend_->locationsModelManager() ||
+        !lid.isCustomConfigsLocation() || lid.isTopLevelLocation()) {
+        return;
+    }
+
+    const QString filename = lid.city();
+    if (filename.isEmpty() || QFileInfo(filename).fileName() != filename) {
+        showCustomConfigError(tr("Could not delete the custom config."));
+        return;
+    }
+    const QString dir = backend_->getPreferences()->customOvpnConfigsPath();
+    if (dir.isEmpty()) {
+        showCustomConfigError(tr("Could not locate the custom config file."));
+        return;
+    }
+    const QString path = QDir(dir).filePath(filename);
+    if (!QFileInfo::exists(path)) {
+        showCustomConfigError(tr("Could not locate the custom config file."));
+        return;
+    }
+
+    QString displayName = filename;
+    const QModelIndex index = backend_->locationsModelManager()->getIndexByLocationId(lid);
+    if (index.isValid()) {
+        const QString name = index.data(Qt::DisplayRole).toString();
+        if (!name.isEmpty()) {
+            displayName = name;
+        }
+    }
+
+    GeneralMessageController::instance().showMessage(
+        "WARNING_YELLOW",
+        tr("Delete Custom Config"),
+        tr("Delete \"%1\"?").arg(displayName),
+        tr("Delete"),
+        GeneralMessageController::tr(GeneralMessageController::kCancel),
+        "",
+        [this, lid, path, filename](bool) {
+            if (!backend_) {
+                return;
+            }
+            const bool selectedThis = selectedLocation_ && selectedLocation_->locationdId() == lid;
+            const bool inMultiHop = backend_->multiHopChain().contains(lid);
+            if ((selectedThis || inMultiHop) && backend_->currentConnectState() != CONNECT_STATE_DISCONNECTED) {
+                backend_->sendDisconnect();
+            }
+            if (!QFile::remove(path)) {
+                showCustomConfigError(tr("Could not delete the custom config file."));
+                return;
+            }
+            backend_->locationsModelManager()->forgetCustomConfigRename(filename);
+            qCInfo(LOG_BASIC) << "Deleted custom config" << filename;
+        });
 }
 
 void MainWindow::onPreferencesCustomConfigPathNeedsUpdate(const QString &path)
@@ -1849,6 +2278,7 @@ void MainWindow::onBackendCaptchaRequired(bool /*isAsciiCaptcha*/, const QString
 
 void MainWindow::onBackendLoginFinished()
 {
+    multiHopSelected_ = backend_->isMultiHopActive() && backend_->multiHopChain().size() >= 2;
     mainWindowController_->getPreferencesWindow()->setLoggedIn(true);
     mainWindowController_->getTwoFactorAuthWindow()->clearCurrentCredentials();
     trayIcon_->setLoggedIn(true);
@@ -1874,9 +2304,18 @@ void MainWindow::onBackendLoginFinished()
             selectedLocation_->set(bestLocation);
             PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
         }
-        mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                      selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                      selectedLocation_->locationdId().isCustomConfigsLocation());
+        if (multiHopSelected_) {
+            selectedLocation_->set(backend_->multiHopChain().first());
+            if (selectedLocation_->isValid()) {
+                PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
+                updateMultiHopConnectWindowDisplay();
+            } else {
+                multiHopSelected_ = false;
+                backend_->setMultiHopActive(false);
+            }
+        } else {
+            updateConnectWindowLocationDisplay();
+        }
         updateConnectWindowStateProtocolPortDisplay();
         // If the general message window is being shown before we finished login, we have had a critical error.  Do not override the window until it is dismissed.
         if ((mainWindowController_->currentWindow() == MainWindowController::WINDOW_ID_GENERAL_MESSAGE ||
@@ -2211,15 +2650,15 @@ void MainWindow::onBackendConnectStateChanged(const types::ConnectState &connect
     splitTunnelFailurePolicy_.onConnectionStateChanged(connectState.connectState);
     mainWindowController_->getConnectWindow()->updateConnectState(connectState);
 
-    if (connectState.location.isValid()) {
+    if (multiHopSelected_ && backend_->isMultiHopActive()) {
+        updateMultiHopConnectWindowDisplay();
+    } else if (connectState.location.isValid()) {
         // if connecting/connected location not equal current selected location, then change current selected location and update in GUI
         if (selectedLocation_->locationdId() != connectState.location) {
             selectedLocation_->set(connectState.location);
             PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
             if (selectedLocation_->isValid()) {
-                mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                              selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                              selectedLocation_->locationdId().isCustomConfigsLocation());
+                updateConnectWindowLocationDisplay();
             }
             else {
                 qCCritical(LOG_BASIC) << "Fatal error: MainWindow::onBackendConnectStateChanged, WS_ASSERT(selectedLocation_.isValid());";
@@ -2236,9 +2675,7 @@ void MainWindow::onBackendConnectStateChanged(const types::ConnectState &connect
                 // In external config mode, we don't have a best location, so reset back to blank location.
                 selectedLocation_->clear();
             }
-            mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                          selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                          !selectedLocation_->isValid() || selectedLocation_->locationdId().isCustomConfigsLocation());
+            updateConnectWindowLocationDisplay();
             PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
         }
     }
@@ -2259,7 +2696,9 @@ void MainWindow::onBackendConnectStateChanged(const types::ConnectState &connect
             {
                 if (selectedLocation_->isValid())
                 {
-                    trayIcon_->showMessage("Windscribe", tr("You are now connected to Windscribe (%1).").arg(selectedLocation_->firstName() + "-" + selectedLocation_->secondName()));
+                    const QString locationName = multiHopSelected_ ? multiHopSummary()
+                                                                  : (selectedLocation_->firstName() + "-" + selectedLocation_->secondName());
+                    trayIcon_->showMessage("Windscribe", tr("You are now connected to Windscribe (%1).").arg(locationName));
                     bNotificationConnectedShowed_ = true;
                 }
             }
@@ -2329,6 +2768,23 @@ void MainWindow::onBackendConnectStateChanged(const types::ConnectState &connect
             sendDebugLogOnDisconnect_ = false;
             backend_->sendDebugLog();
         }
+
+        if (restartMultiHopAfterDisconnect_) {
+            restartMultiHopAfterDisconnect_ = false;
+            QTimer::singleShot(0, this, [this]() {
+                if (!multiHopSelected_ || !backend_->isMultiHopActive() ||
+                    backend_->multiHopChain().size() < 2 || !selectedLocation_) {
+                    return;
+                }
+                selectedLocation_->set(backend_->multiHopChain().first());
+                if (!selectedLocation_->isValid()) {
+                    return;
+                }
+                PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
+                updateMultiHopConnectWindowDisplay();
+                backend_->sendConnect(selectedLocation_->locationdId());
+            });
+        }
     }
     soundManager_->play(connectState.connectState);
 }
@@ -2385,10 +2841,11 @@ void MainWindow::onSystemExtensionAvailabilityChanged(bool available)
 
 void MainWindow::onBackendLogoutFinished()
 {
+    multiHopSelected_ = false;
+    restartMultiHopAfterDisconnect_ = false;
+    backend_->setMultiHopActive(false);
     selectedLocation_->clear();
-    mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                  selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                  true);
+    updateConnectWindowLocationDisplay();
 
     loginAttemptsController_.reset();
     mainWindowController_->getPreferencesWindow()->setLoggedIn(false);
@@ -2452,9 +2909,7 @@ void MainWindow::onBackendGotoCustomOvpnConfigModeFinished()
         // location otherwise.
         selectedLocation_->set(PersistentState::instance().lastLocation());
         if (selectedLocation_->isValid() && selectedLocation_->locationdId().isCustomConfigsLocation()) {
-            mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                          selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                          selectedLocation_->locationdId().isCustomConfigsLocation());
+            updateConnectWindowLocationDisplay();
         } else {
             LocationID firstValidCustomLocation = backend_->locationsModelManager()->getFirstValidCustomConfigLocationId();
             if (firstValidCustomLocation.isValid()) {
@@ -2462,9 +2917,7 @@ void MainWindow::onBackendGotoCustomOvpnConfigModeFinished()
                 PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
             }
             // |selectedLocation_| can be empty (nopt valid) here, so this will reset current location.
-            mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                          selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                          !selectedLocation_->isValid() || selectedLocation_->locationdId().isCustomConfigsLocation());
+            updateConnectWindowLocationDisplay();
         }
 
         updateConnectWindowStateProtocolPortDisplay();
@@ -3395,6 +3848,24 @@ void MainWindow::onTrayActivated(QSystemTrayIcon::ActivationReason reason)
     }
 }
 
+void MainWindow::onTrayMultiHop()
+{
+    showMultiHopPane();
+}
+
+void MainWindow::showMultiHopPane()
+{
+    if (!backend_) {
+        return;
+    }
+    if (!isVisible()) {
+        activateAndShow();
+        setBackendAppActiveState(true);
+    }
+    MultiHopChainPane pane(backend_, this);
+    pane.exec();
+}
+
 void MainWindow::onTrayPreferences()
 {
     activateAndShow();
@@ -3614,9 +4085,7 @@ void MainWindow::handleDisconnectWithError(const types::ConnectState &connectSta
         selectedLocation_->set(bestLocation);
         PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
         if (selectedLocation_->isValid()) {
-            mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                          selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                          selectedLocation_->locationdId().isCustomConfigsLocation());
+            updateConnectWindowLocationDisplay();
             mainWindowController_->collapseLocations();
             backend_->sendAutomaticConnect(selectedLocation_->locationdId());
         } else {
@@ -3638,9 +4107,7 @@ void MainWindow::handleDisconnectWithError(const types::ConnectState &connectSta
         if (bestLocation.isValid()) {
             selectedLocation_->set(bestLocation);
             PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
-            mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                          selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                          selectedLocation_->locationdId().isCustomConfigsLocation());
+            updateConnectWindowLocationDisplay();
         }
         msg = tr("The custom configuration could not be loaded.  Please check that it’s correct or contact support.");
         if (!connectState.connectErrorDetail.isEmpty()) {
@@ -3873,6 +4340,11 @@ void MainWindow::onWireGuardAtKeyLimit()
 void MainWindow::onSelectedLocationChanged()
 {
     WS_ASSERT(selectedLocation_->isValid());
+    if (multiHopSelected_ && backend_->isMultiHopActive()) {
+        PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
+        updateMultiHopConnectWindowDisplay();
+        return;
+    }
     // If the best location has changed and we are not disconnected, then transform the current location into a normal one.
     if (selectedLocation_->locationdId().isBestLocation())
     {
@@ -3890,9 +4362,7 @@ void MainWindow::onSelectedLocationChanged()
     }
 
     PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
-    mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                  selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                  selectedLocation_->locationdId().isCustomConfigsLocation());
+    updateConnectWindowLocationDisplay();
 
 }
 
@@ -3905,9 +4375,7 @@ void MainWindow::onSelectedLocationRemoved()
         selectedLocation_->set(bestLocation);
         WS_ASSERT(selectedLocation_->isValid());
         PersistentState::instance().setLastLocation(selectedLocation_->locationdId());
-        mainWindowController_->getConnectWindow()->updateLocationInfo(selectedLocation_->firstName(), selectedLocation_->secondName(),
-                                                                      selectedLocation_->countryCode(), selectedLocation_->pingTime(),
-                                                                      selectedLocation_->locationdId().isCustomConfigsLocation());
+        updateConnectWindowLocationDisplay();
     }
 }
 
@@ -4220,6 +4688,17 @@ void MainWindow::onEmergencyConnectEscapeClick()
 void MainWindow::onConnectWindowLocationTabClicked(LOCATION_TAB tab)
 {
     mainWindowController_->getLocationsWindow()->setTab(tab);
+}
+
+void MainWindow::onConnectWindowLocationSettingsClicked(LOCATION_TAB tab)
+{
+    if (tab == LOCATION_TAB_NONE) {
+        return;
+    }
+    mainWindowController_->getConnectWindow()->setLocationTab(tab);
+    if (!mainWindowController_->isLocationsExpanded()) {
+        mainWindowController_->expandLocations();
+    }
 }
 
 void MainWindow::onConnectWindowSearchFilterChanged(const QString &filter)

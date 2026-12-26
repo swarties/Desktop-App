@@ -158,6 +158,8 @@ private:
     void waitForAdapterReady(const boost::system::error_code &err);
 #endif
     void asyncConnectToManagementSocket();
+    QString instanceName() const;
+    QString mgmtSocketPath() const;
     void retryConnectToManagementSocket(const boost::system::error_code& err);
 #ifdef Q_OS_WIN
     enum class PeerCheck { kVerified, kNotFound, kRejected };

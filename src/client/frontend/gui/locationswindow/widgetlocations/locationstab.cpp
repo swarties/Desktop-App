@@ -1,9 +1,12 @@
 #include "locationstab.h"
 
 #include <QPainter>
+#include <QScrollArea>
 #include <QtMath>
 
+#include "backend/backend.h"
 #include "backend/persistentstate.h"
+#include "multihop/multihopchainpane.h"
 #include "graphicresources/imageresourcessvg.h"
 #include "commongraphics/commongraphics.h"
 #include "graphicresources/fontmanager.h"
@@ -18,14 +21,16 @@ extern QWidget *g_mainWindow;
 
 namespace GuiLocations {
 
-LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager) : QWidget(parent)
+LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locations::LocationsModelManager *locationsModelManager, Backend *backend) : QWidget(parent)
   , preferences_(preferences)
   , locationsModelManager_(locationsModelManager)
+  , backend_(backend)
   , countOfVisibleItemSlots_(7)
   , currentLocationListHeight_(0)
   , isRibbonVisible_(false)
   , showAllTabs_(true)
   , curTab_(LOCATION_TAB_ALL_LOCATIONS)
+  , pendingMultiHopActivate_(false)
   , isUnlimitedData_(true) // Assume true until told otherwise, so we make sure not to show the banner unless user is confirmed to be non-premium
 
 {
@@ -34,6 +39,11 @@ LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locati
     // all locations
     gui_locations::LocationsView *viewAllLocations = new gui_locations::LocationsView(this, locationsModelManager->sortedLocationsProxyModel());
     connect(viewAllLocations, &gui_locations::LocationsView::selected, this, &LocationsTab::onLocationSelected);
+    connect(viewAllLocations, &gui_locations::LocationsView::customConfigDeleteRequested, this, &LocationsTab::customConfigDeleteRequested);
+    viewAllLocations->setCustomConfigActionsEnabled(true);
+    connect(viewAllLocations, &gui_locations::LocationsView::multiHopSettingsClicked, this, [this]() {
+        emit multiHopConfigureRequested();
+    });
     connect(viewAllLocations, &gui_locations::LocationsView::clickedOnPremiumStarCity, this, &LocationsTab::onClickedOnPremiumStarCity);
     EmptyListWidget *emptyListWidgetAllLocations = new EmptyListWidget(this);
     widgetAllLocations_ = new WidgetSwitcher(this, viewAllLocations, emptyListWidgetAllLocations);
@@ -41,12 +51,11 @@ LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locati
     // custom configs
     gui_locations::LocationsView * viewConfiguredLocations = new gui_locations::LocationsView(this, locationsModelManager->customConfigsProxyModel());
     connect(viewConfiguredLocations, &gui_locations::LocationsView::selected, this, &LocationsTab::onLocationSelected);
+    connect(viewConfiguredLocations, &gui_locations::LocationsView::customConfigDeleteRequested, this, &LocationsTab::customConfigDeleteRequested);
+    viewConfiguredLocations->setCustomConfigActionsEnabled(true);
     connect(viewConfiguredLocations, &gui_locations::LocationsView::clickedOnPremiumStarCity, this, &LocationsTab::onClickedOnPremiumStarCity);
     EmptyListWidget *emptyListWidgetConfigured = new EmptyListWidget(this);
     emptyListWidgetConfigured->setIcon("locations/EMPTY_CONFIGS");
-    connect(emptyListWidgetConfigured, &EmptyListWidget::clicked, [this]() {
-        emit addCustomConfigClicked();
-    });
     widgetConfiguredLocations_ = new WidgetSwitcher(this, viewConfiguredLocations, emptyListWidgetConfigured);
     widgetConfiguredLocations_->hide();
 
@@ -70,6 +79,8 @@ LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locati
     gui_locations::LocationsView *viewFavoriteLocations_ = new gui_locations::LocationsView(this, locationsModelManager->favoriteCitiesProxyModel());
     viewFavoriteLocations_->setShowCountryFlagForCity(true);
     connect(viewFavoriteLocations_, &gui_locations::LocationsView::selected, this, &LocationsTab::onLocationSelected);
+    connect(viewFavoriteLocations_, &gui_locations::LocationsView::customConfigDeleteRequested, this, &LocationsTab::customConfigDeleteRequested);
+    viewFavoriteLocations_->setCustomConfigActionsEnabled(true);
     connect(viewFavoriteLocations_, &gui_locations::LocationsView::clickedOnPremiumStarCity, this, &LocationsTab::onClickedOnPremiumStarCity);
     EmptyListWidget *emptyListWidgetFavorites = new EmptyListWidget(this);
     emptyListWidgetFavorites->setIcon("locations/EMPTY_FAVOURITES");
@@ -79,6 +90,8 @@ LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locati
     // search locations
     gui_locations::LocationsView *viewSearchLocations = new gui_locations::LocationsView(this, locationsModelManager->filterLocationsProxyModel());
     connect(viewSearchLocations, &gui_locations::LocationsView::selected, this, &LocationsTab::onLocationSelected);
+    connect(viewSearchLocations, &gui_locations::LocationsView::customConfigDeleteRequested, this, &LocationsTab::customConfigDeleteRequested);
+    viewSearchLocations->setCustomConfigActionsEnabled(true);
     connect(viewSearchLocations, &gui_locations::LocationsView::clickedOnPremiumStarCity, this, &LocationsTab::onClickedOnPremiumStarCity);
     EmptyListWidget *emptyListWidgetSearchLocations = new EmptyListWidget(this);
     widgetSearchLocations_ = new WidgetSwitcher(this, viewSearchLocations, emptyListWidgetSearchLocations);
@@ -88,15 +101,36 @@ LocationsTab::LocationsTab(QWidget *parent, Preferences *preferences, gui_locati
     connect(staticIPDeviceInfo_, &StaticIPDeviceInfo::addStaticIpClicked, this, &LocationsTab::addStaticIpClicked);
     staticIPDeviceInfo_->hide();
 
-    configFooterInfo_ = new ConfigFooterInfo(this);
-    configFooterInfo_->hide();
-
-    connect(configFooterInfo_, &ConfigFooterInfo::clearCustomConfigClicked, this, &LocationsTab::clearCustomConfigClicked);
-    connect(configFooterInfo_, &ConfigFooterInfo::addCustomConfigClicked, this, &LocationsTab::addCustomConfigClicked);
+    addCustomConfigBar_ = new CustomConfigAddBar(this);
+    addCustomConfigBar_->hide();
+    connect(addCustomConfigBar_, &QAbstractButton::clicked, this, [this]() {
+        emit addCustomConfigClicked();
+    });
 
     upgradeBanner_ = new UpgradeBanner(this);
     upgradeBanner_->hide();
     connect(upgradeBanner_, &UpgradeBanner::clicked, this, &LocationsTab::upgradeBannerClicked);
+
+    multiHopScroll_ = new QScrollArea(this);
+    multiHopScroll_->setFrameShape(QFrame::NoFrame);
+    multiHopScroll_->setWidgetResizable(true);
+    multiHopScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    multiHopScroll_->setStyleSheet(QStringLiteral(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollArea > QWidget > QWidget { background: transparent; }"
+        "QScrollBar:vertical { background: transparent; width: 6px; }"
+        "QScrollBar::handle:vertical { background: rgba(255, 255, 255, 70); border-radius: 3px; min-height: 24px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"));
+    multiHopScroll_->viewport()->setAutoFillBackground(false);
+    widgetMultiHop_ = new MultiHopChainPane(backend, multiHopScroll_, true);
+    widgetMultiHop_->setAutoFillBackground(false);
+    multiHopScroll_->setWidget(widgetMultiHop_);
+    widgetMultiHop_->show();
+    multiHopScroll_->hide();
+    connect(widgetMultiHop_, &MultiHopChainPane::chainApplied, this, &LocationsTab::onMultiHopChainApplied);
+    if (backend_) {
+        connect(backend_, &Backend::multiHopChainChanged, this, [this]() { update(); });
+    }
 
     updateLocationWidgetsGeometry(LOCATION_ITEM_HEIGHT * countOfVisibleItemSlots_);
 
@@ -126,15 +160,21 @@ void LocationsTab::paintEvent(QPaintEvent *event)
     QRect bkgd(0, 0, geometry().width(), geometry().height());
     painter.fillRect(bkgd, FontManager::instance().getMidnightColor());
 
+    const bool multiHopTab = curTab_ == LOCATION_TAB_MULTIHOP_LOCATIONS;
     WidgetSwitcher *currentWidget = getCurrentWidget();
     int count = currentWidget ? currentWidget->locationsView()->count() : 0;
+    if (multiHopTab) {
+        count = backend_ ? backend_->multiHopChain().size() : 0;
+    }
 
     QFont font = FontManager::instance().getFont(12, QFont::DemiBold);
     font.setLetterSpacing(QFont::AbsoluteSpacing, 0.96);
     painter.setFont(font);
 
     QString text;
-    if (count == 0) {
+    if (multiHopTab) {
+        text = tr("MULTI-HOP");
+    } else if (count == 0) {
         text = "";
     } else if (curTab_ == LOCATION_TAB_ALL_LOCATIONS) {
         text = tr("ALL LOCATIONS");
@@ -156,23 +196,25 @@ void LocationsTab::paintEvent(QPaintEvent *event)
         painter.setOpacity(OPACITY_SEVENTY);
         painter.drawText(QRect(baseX, baseY, geometry().width() - 32*G_SCALE, headerHeight()*G_SCALE), Qt::AlignLeft, text);
 
-        QFontMetrics fm(font);
-        int textWidth = fm.horizontalAdvance(text);
+        if (!multiHopTab || count > 0) {
+            QFontMetrics fm(font);
+            int textWidth = fm.horizontalAdvance(text);
 
-        int separatorX = baseX + textWidth + 8*G_SCALE;
-        QFontMetrics fontMetrics(font);
-        int textHeight = fontMetrics.height();
-        int separatorY = baseY + (textHeight - 16*G_SCALE) / 2;
+            int separatorX = baseX + textWidth + 8*G_SCALE;
+            QFontMetrics fontMetrics(font);
+            int textHeight = fontMetrics.height();
+            int separatorY = baseY + (textHeight - 16*G_SCALE) / 2;
 
-        painter.setOpacity(0.2);
-        painter.fillRect(QRect(separatorX, separatorY, 1*G_SCALE, 16*G_SCALE), QColor(217, 217, 217));
+            painter.setOpacity(0.2);
+            painter.fillRect(QRect(separatorX, separatorY, 1*G_SCALE, 16*G_SCALE), QColor(217, 217, 217));
 
-        int countX = separatorX + 1*G_SCALE + 8*G_SCALE;
-        painter.setOpacity(OPACITY_SEVENTY);
-        painter.setPen(Qt::white);
-        QFont countFont = FontManager::instance().getFont(12, QFont::Normal);
-        painter.setFont(countFont);
-        painter.drawText(QRect(countX, baseY, geometry().width() - countX, headerHeight()*G_SCALE), Qt::AlignLeft, QString::number(count));
+            int countX = separatorX + 1*G_SCALE + 8*G_SCALE;
+            painter.setOpacity(OPACITY_SEVENTY);
+            painter.setPen(Qt::white);
+            QFont countFont = FontManager::instance().getFont(12, QFont::Normal);
+            painter.setFont(countFont);
+            painter.drawText(QRect(countX, baseY, geometry().width() - countX, headerHeight()*G_SCALE), Qt::AlignLeft, QString::number(count));
+        }
     }
 }
 
@@ -184,11 +226,13 @@ void LocationsTab::resizeEvent(QResizeEvent *event)
 void LocationsTab::onClickAllLocations()
 {
     curTab_ = LOCATION_TAB_ALL_LOCATIONS;
+    pendingMultiHopActivate_ = false;
     ///widgetAllLocations_->startAnimationWithPixmap(this->grab(QRect(0, TAB_HEADER_HEIGHT* G_SCALE, width(), height() - TAB_HEADER_HEIGHT* G_SCALE)));
     widgetConfiguredLocations_->hide();
     widgetStaticIpsLocations_->hide();
     widgetFavoriteLocations_->hide();
     widgetSearchLocations_->hide();
+    multiHopScroll_->hide();
     widgetAllLocations_->show();
     widgetAllLocations_->raise();
     updateRibbonVisibility();
@@ -198,11 +242,13 @@ void LocationsTab::onClickAllLocations()
 void LocationsTab::onClickConfiguredLocations()
 {
     curTab_ = LOCATION_TAB_CONFIGURED_LOCATIONS;
+    pendingMultiHopActivate_ = false;
     ///widgetConfiguredLocations_->startAnimationWithPixmap(this->grab(QRect(0, TAB_HEADER_HEIGHT* G_SCALE, width(), height() - TAB_HEADER_HEIGHT* G_SCALE)));
     widgetAllLocations_->hide();
     widgetStaticIpsLocations_->hide();
     widgetFavoriteLocations_->hide();
     widgetSearchLocations_->hide();
+    multiHopScroll_->hide();
     widgetConfiguredLocations_->show();
     widgetConfiguredLocations_->raise();
     updateRibbonVisibility();
@@ -211,11 +257,13 @@ void LocationsTab::onClickConfiguredLocations()
 void LocationsTab::onClickStaticIpsLocations()
 {
     curTab_ = LOCATION_TAB_STATIC_IPS_LOCATIONS;
+    pendingMultiHopActivate_ = false;
     ///widgetStaticIpsLocations_->startAnimationWithPixmap(this->grab(QRect(0, TAB_HEADER_HEIGHT* G_SCALE, width(), height() - TAB_HEADER_HEIGHT* G_SCALE)));
     widgetAllLocations_->hide();
     widgetConfiguredLocations_->hide();
     widgetFavoriteLocations_->hide();
     widgetSearchLocations_->hide();
+    multiHopScroll_->hide();
     widgetStaticIpsLocations_->show();
     widgetStaticIpsLocations_->raise();
     updateRibbonVisibility();
@@ -224,14 +272,30 @@ void LocationsTab::onClickStaticIpsLocations()
 void LocationsTab::onClickFavoriteLocations()
 {
     curTab_ = LOCATION_TAB_FAVORITE_LOCATIONS;
+    pendingMultiHopActivate_ = false;
     ///widgetFavoriteLocations_->startAnimationWithPixmap(this->grab(QRect(0, TAB_HEADER_HEIGHT* G_SCALE, width(), height() - TAB_HEADER_HEIGHT* G_SCALE)));
     widgetAllLocations_->hide();
     widgetConfiguredLocations_->hide();
     widgetStaticIpsLocations_->hide();
     widgetSearchLocations_->hide();
+    multiHopScroll_->hide();
     widgetFavoriteLocations_->show();
     widgetFavoriteLocations_->raise();
     updateRibbonVisibility();
+}
+
+void LocationsTab::onClickMultiHopLocations()
+{
+    curTab_ = LOCATION_TAB_MULTIHOP_LOCATIONS;
+    widgetAllLocations_->hide();
+    widgetConfiguredLocations_->hide();
+    widgetStaticIpsLocations_->hide();
+    widgetFavoriteLocations_->hide();
+    widgetSearchLocations_->hide();
+    multiHopScroll_->show();
+    multiHopScroll_->raise();
+    updateRibbonVisibility();
+    update();
 }
 
 void LocationsTab::onClickSearchLocations()
@@ -245,14 +309,28 @@ void LocationsTab::onDeviceNameChanged(const QString &deviceName)
     staticIPDeviceInfo_->setDeviceName(deviceName);
 }
 
-void LocationsTab::onAddCustomConfigClicked()
-{
-    emit addCustomConfigClicked();
-}
-
 void LocationsTab::onLocationSelected(const LocationID &lid)
 {
+    if (lid.isMultiHopLocation()) {
+        if (!backend_ || backend_->multiHopChain().size() < 2) {
+            pendingMultiHopActivate_ = true;
+            emit multiHopConfigureRequested();
+        } else {
+            pendingMultiHopActivate_ = false;
+            emit multiHopActivateRequested();
+        }
+        return;
+    }
+    pendingMultiHopActivate_ = false;
     emit selected(lid);
+}
+
+void LocationsTab::onMultiHopChainApplied()
+{
+    if (pendingMultiHopActivate_ && backend_ && backend_->multiHopChain().size() >= 2) {
+        pendingMultiHopActivate_ = false;
+        emit multiHopActivateRequested();
+    }
 }
 
 void LocationsTab::onClickedOnPremiumStarCity()
@@ -271,6 +349,8 @@ WidgetSwitcher *LocationsTab::getCurrentWidget() const
             return widgetStaticIpsLocations_;
         case LOCATION_TAB_CONFIGURED_LOCATIONS:
             return widgetConfiguredLocations_;
+        case LOCATION_TAB_MULTIHOP_LOCATIONS:
+            return nullptr;
         case LOCATION_TAB_SEARCH_LOCATIONS:
             return widgetSearchLocations_;
         default:
@@ -304,7 +384,9 @@ void LocationsTab::updateLocationWidgetsGeometry(int newHeight, bool currentOnly
 
     if (currentOnly) {
         WidgetSwitcher *currentWidget = getCurrentWidget();
-        if (currentWidget) {
+        if (curTab_ == LOCATION_TAB_MULTIHOP_LOCATIONS) {
+            multiHopScroll_->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight);
+        } else if (currentWidget) {
             bool hasRibbon = (curTab_ != LOCATION_TAB_FAVORITE_LOCATIONS && curTab_ != LOCATION_TAB_SEARCH_LOCATIONS);
             currentWidget->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight - (hasRibbon ? ribbonHeight : 0));
         }
@@ -314,7 +396,7 @@ void LocationsTab::updateLocationWidgetsGeometry(int newHeight, bool currentOnly
         } else if (curTab_ == LOCATION_TAB_STATIC_IPS_LOCATIONS) {
             staticIPDeviceInfo_->setGeometry(0, scaledHeight - ribbonOffset + alphaOffset, scaledWidth, ribbonHeight);
         } else if (curTab_ == LOCATION_TAB_CONFIGURED_LOCATIONS) {
-            configFooterInfo_->setGeometry(0, scaledHeight - ribbonOffset + alphaOffset, scaledWidth, ribbonHeight);
+            addCustomConfigBar_->setGeometry(0, scaledHeight - ribbonOffset + alphaOffset, scaledWidth, ribbonHeight);
         }
     } else {
         widgetAllLocations_->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight - ribbonHeight);
@@ -322,9 +404,10 @@ void LocationsTab::updateLocationWidgetsGeometry(int newHeight, bool currentOnly
         widgetStaticIpsLocations_->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight - ribbonHeight);
         widgetConfiguredLocations_->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight - ribbonHeight);
         widgetSearchLocations_->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight);
+        multiHopScroll_->setGeometry(0, topAreaHeight, scaledWidth, scaledHeight);
 
         staticIPDeviceInfo_->setGeometry(0, scaledHeight - ribbonOffset + alphaOffset, scaledWidth, ribbonHeight);
-        configFooterInfo_->setGeometry(0, scaledHeight - ribbonOffset + alphaOffset, scaledWidth, ribbonHeight);
+        addCustomConfigBar_->setGeometry(0, scaledHeight - ribbonOffset + alphaOffset, scaledWidth, ribbonHeight);
         upgradeBanner_->setGeometry(8*G_SCALE, scaledHeight - 26*G_SCALE + alphaOffset, scaledWidth - 16*G_SCALE, 64*G_SCALE);
 
         updateScaling();
@@ -338,7 +421,7 @@ void LocationsTab::updateScaling()
     widgetStaticIpsLocations_->updateScaling();
     widgetConfiguredLocations_->updateScaling();
     widgetSearchLocations_->updateScaling();
-    configFooterInfo_->updateScaling();
+    addCustomConfigBar_->updateScaling();
     update();
 }
 
@@ -358,23 +441,16 @@ void LocationsTab::setShowLocationLoad(bool showLocationLoad)
 
 void LocationsTab::setCustomConfigsPath(QString path)
 {
-    configFooterInfo_->setText(path);
+    Q_UNUSED(path);
     updateCustomConfigsEmptyListVisibility();
     updateRibbonVisibility();
 }
 
 void LocationsTab::updateCustomConfigsEmptyListVisibility()
 {
-    WS_ASSERT(configFooterInfo_ != nullptr);
-    if (configFooterInfo_->text().isEmpty()) {
-        widgetConfiguredLocations_->emptyListWidget()->setText(
-            tr("Choose the directory that contains custom configs you wish to display here"), 200);
-        widgetConfiguredLocations_->emptyListWidget()->setButton(tr("Choose"));
-    } else {
-        widgetConfiguredLocations_->emptyListWidget()->setText(
-            tr("The selected directory contains no custom configs"), 200);
-        widgetConfiguredLocations_->emptyListWidget()->setButton(QString());
-    }
+    widgetConfiguredLocations_->emptyListWidget()->setText(
+        tr("No custom configs yet"), 200);
+    widgetConfiguredLocations_->emptyListWidget()->setButton(QString());
 }
 
 void LocationsTab::updateRibbonVisibility()
@@ -382,7 +458,7 @@ void LocationsTab::updateRibbonVisibility()
     isRibbonVisible_ = false;
 
     if (curTab_ == LOCATION_TAB_ALL_LOCATIONS) {
-        configFooterInfo_->hide();
+        addCustomConfigBar_->hide();
         staticIPDeviceInfo_->hide();
 
         if (!isUnlimitedData_) {
@@ -393,7 +469,7 @@ void LocationsTab::updateRibbonVisibility()
             upgradeBanner_->hide();
         }
     } else if (curTab_ == LOCATION_TAB_STATIC_IPS_LOCATIONS) {
-        configFooterInfo_->hide();
+        addCustomConfigBar_->hide();
         upgradeBanner_->hide();
 
         if (widgetStaticIpsLocations_->locationsView()->isEmptyList()) {
@@ -407,16 +483,11 @@ void LocationsTab::updateRibbonVisibility()
         staticIPDeviceInfo_->hide();
         upgradeBanner_->hide();
 
-        const bool is_custom_configs_dir_set = !configFooterInfo_->text().isEmpty();
-        if (!is_custom_configs_dir_set) {
-            configFooterInfo_->hide();
-        } else {
-            configFooterInfo_->show();
-            configFooterInfo_->raise();
-            isRibbonVisible_ = true;
-        }
+        addCustomConfigBar_->show();
+        addCustomConfigBar_->raise();
+        isRibbonVisible_ = true;
     } else {
-        configFooterInfo_->hide();
+        addCustomConfigBar_->hide();
         staticIPDeviceInfo_->hide();
         upgradeBanner_->hide();
     }
@@ -444,6 +515,7 @@ void LocationsTab::onLanguageChanged()
     widgetConfiguredLocations_->emptyListWidget()->setButton("");
     // Set new buttons
     widgetStaticIpsLocations_->emptyListWidget()->setButton(tr("Add"));
+    addCustomConfigBar_->update();
     updateCustomConfigsEmptyListVisibility();
 }
 
@@ -465,10 +537,12 @@ void LocationsTab::onSearchFilterChanged(const QString &filter)
         // Switch to search tab when user starts typing
         if (curTab_ != LOCATION_TAB_SEARCH_LOCATIONS) {
             curTab_ = LOCATION_TAB_SEARCH_LOCATIONS;
+            pendingMultiHopActivate_ = false;
             widgetConfiguredLocations_->hide();
             widgetStaticIpsLocations_->hide();
             widgetFavoriteLocations_->hide();
             widgetAllLocations_->hide();
+            multiHopScroll_->hide();
             widgetSearchLocations_->show();
             widgetSearchLocations_->raise();
             updateRibbonVisibility();

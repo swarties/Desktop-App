@@ -62,6 +62,7 @@ public:
     QJsonObject renamedLocations() const;
     void setRenamedLocations(const QJsonObject &obj);
     void resetRenamedLocations();
+    void forgetCustomConfigRename(const QString &filename);
 
 signals:
     void deviceNameChanged(const QString &deviceName);

@@ -77,6 +77,7 @@ public:
     bool isAllowFirewallAfterConnectionRuntime() const;
 
     types::Protocol currentProtocol() const;
+    QVector<ConnectedHop> getConnectedHops() const;
     int currentNodeId() const { return currentConnectionDescr_.nodeId; }
 
     void updateConnectionSettings(
@@ -97,6 +98,7 @@ signals:
     void reconnecting();
     void statisticsUpdated(quint64 bytesIn, quint64 bytesOut, bool isTotalBytes);
     void interfaceUpdated(const QString &interfaceName);  // WireGuard-specific.
+    void multiHopProgress();
     void testTunnelResult(bool success, const QString &ipAddress);
     void internetConnectivityChanged(bool connectivity);
     void protocolPortChanged(const types::Protocol &protocol, const uint port);
@@ -116,6 +118,7 @@ private slots:
     void onConnectionError(ConnectError err);
     void onConnectionStatisticsUpdated(quint64 bytesIn, quint64 bytesOut, bool isTotalBytes);
     void onConnectionInterfaceUpdated(const QString &interfaceName);
+    void onConnectionMultiHopProgress();
 
     void onConnectionPrepared();
     void onConnectionPrepareFailed(ConnectError err);
@@ -180,6 +183,10 @@ private:
     // Under early creation the connector exists before the dial; external entry points that used
     // "connector_ != nullptr" to mean "attempt has dialed" must check this instead.
     bool isConnectorDialed_ = false;
+    // Set while connector_->prepare() is in flight. Location strategies for a multi-hop chain can
+    // share their location info with the primary strategy, whose hostnamesResolved signal re-enters
+    // onHostnamesResolved synchronously; without this guard prepare() recurses until stack overflow.
+    bool isConnectorPreparing_ = false;
     ISleepEvents *sleepEvents_;
 
     QScopedPointer<IConnectionAttemptStrategy> attemptStrategy_;

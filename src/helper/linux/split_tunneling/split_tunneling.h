@@ -20,11 +20,14 @@ public:
     }
 
     bool setConnectParams(ConnectStatus &connectStatus);
+    std::vector<HOP_ADAPTER_INFO> currentHops() const;
+    bool isConnected() const;
+    CmdProtocolType currentProtocol() const;
     void setSplitTunnelingParams(bool isActive, bool isExclude, const std::vector<std::string> &apps,
                                  const std::vector<std::string> &ips, const std::vector<std::string> &hosts, bool isAllowLanTraffic);
 
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 
     ConnectStatus connectStatus_;
 

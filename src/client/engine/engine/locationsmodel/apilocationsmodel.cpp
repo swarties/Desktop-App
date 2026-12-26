@@ -68,6 +68,13 @@ void ApiLocationsModel::setLocations(const QVector<api_responses::Location> &loc
     sendLocationsUpdated(prevLocations);
 }
 
+void ApiLocationsModel::resendLocations()
+{
+    if (!locations_.isEmpty()) {
+        sendLocationsUpdated(locations_);
+    }
+}
+
 void ApiLocationsModel::clear()
 {
     locations_.clear();

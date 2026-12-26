@@ -3,6 +3,7 @@
 #include <QCursor>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QRegion>
@@ -11,6 +12,9 @@
 #include "locations/locationsmodel_roles.h"
 #include "clickableandtooltiprects.h"
 #include "commongraphics/commongraphics.h"
+#include "commonwidgets/custommenulineedit.h"
+#include "commonwidgets/iconbuttonwidget.h"
+#include "graphicresources/fontmanager.h"
 
 namespace gui_locations {
 
@@ -115,14 +119,13 @@ void ExpandableItemsWidget::setModel(QAbstractItemModel *model)
         update();
         debugAssertCheckInternalData();
     });
-
-    resetItemsList();
 }
 
 void ExpandableItemsWidget::setItemDelegate(IItemDelegate *itemDelegateExpandableItem, IItemDelegate *itemDelegateNonExpandableItem)
 {
     expandableItemDelegate_ = itemDelegateExpandableItem;
     nonexpandableItemDelegate_ = itemDelegateNonExpandableItem;
+    resetItemsList();
 }
 
 void ExpandableItemsWidget::setItemHeight(int height)
@@ -264,6 +267,7 @@ void ExpandableItemsWidget::updateScaling()
         updateHeight();
     }
 
+    updateInlineRenameGeometry();
     itemsCacheData_.clear();
     for (int i = 0, rows_cnt = model_->rowCount(); i < rows_cnt; ++i) {
         QModelIndex mi = model_->index(i, 0);
@@ -299,20 +303,49 @@ void ExpandableItemsWidget::paintEvent(QPaintEvent *event)
 
             ItemStyleOption opt(this, fullItemRect, item.modelIndex == selectedInd_ ? 1.0 : 0.0, expandedProgress, isShowLocationLoad_, isShowCountryFlagForCity_, hoverClickableId);
             delegate->paint(&painter, opt, item.modelIndex, itemsCacheData_[item.modelIndex].get());
+            if (item.modelIndex == inlineEditIndex_) {
+                const int hideLeft = fullItemRect.left() +
+                    qRound((2 * LOCATION_ITEM_MARGIN + LOCATION_ITEM_FLAG_WIDTH - 2) * G_SCALE);
+                const QRect hideRect(hideLeft, fullItemRect.top(),
+                                     qMax(0, fullItemRect.right() + 1 - hideLeft), fullItemRect.height());
+                painter.setOpacity(OPACITY_FULL);
+                painter.fillRect(hideRect, FontManager::instance().getMidnightColor());
+                if (item.modelIndex == selectedInd_) {
+                    painter.fillRect(hideRect, QColor(255, 255, 255, 13));
+                }
+            }
         }
     }
 }
 
 void ExpandableItemsWidget::mouseMoveEvent(QMouseEvent *event)
 {
-    if (bMousePressed_)
+    if (bMousePressed_ || inlineEditIndex_.isValid()) {
+        QWidget::mouseMoveEvent(event);
         return;
+    }
     updateSelectedItemByCursorPos();
     QWidget::mouseMoveEvent(event);
 }
 
 void ExpandableItemsWidget::mousePressEvent(QMouseEvent *event)
 {
+    if (inlineEditIndex_.isValid() && !childAt(event->pos())) {
+        cancelInlineRename();
+    }
+    if (event->button() == Qt::RightButton)
+    {
+        QRect rcItem;
+        QPersistentModelIndex item = detectSelectedItem(event->pos(), &rcItem);
+        if (item.isValid()) {
+            const LocationID lid = qvariant_cast<LocationID>(item.data(gui_locations::kLocationId));
+            if (lid.isCustomConfigsLocation() && !lid.isTopLevelLocation()) {
+                emit customConfigContextMenuRequested(lid, mapToGlobal(event->pos()));
+                event->accept();
+                return;
+            }
+        }
+    }
     if (event->button() == Qt::LeftButton)
     {
         QRect rcItem;
@@ -358,6 +391,20 @@ void ExpandableItemsWidget::mouseReleaseEvent(QMouseEvent *event)
                     {
                         model_->setData(mousePressedItem_, !mousePressedItem_.data(kIsFavorite).toBool(), kIsFavorite);
                     }
+                    else if (clickableId == (int)ClickableRect::kMultiHopSettings)
+                    {
+                        emit multiHopSettingsClicked();
+                    }
+                    else if (clickableId == (int)ClickableRect::kCustomConfigDelete)
+                    {
+                        emit customConfigDeleteRequested(
+                            qvariant_cast<LocationID>(mousePressedItem_.data(gui_locations::kLocationId)));
+                    }
+                    else if (clickableId == (int)ClickableRect::kCustomConfigRename)
+                    {
+                        startInlineRename(
+                            qvariant_cast<LocationID>(mousePressedItem_.data(gui_locations::kLocationId)));
+                    }
                 } else if (clickableId == -1 && !delegateForItem(mousePressedItem_)->isForbiddenCursor(mousePressedItem_)) {
                     emit selected(qvariant_cast<LocationID>(mousePressedItem_.data(gui_locations::kLocationId)));
                 }
@@ -373,8 +420,165 @@ void ExpandableItemsWidget::mouseReleaseEvent(QMouseEvent *event)
     QWidget::mouseReleaseEvent(event);
 }
 
+void ExpandableItemsWidget::startInlineRename(const LocationID &lid)
+{
+    if (!lid.isCustomConfigsLocation() || lid.isTopLevelLocation()) {
+        return;
+    }
+    cancelInlineRename();
+
+    const QVector<ItemRect> items = getItemRects();
+    for (const auto &item : items) {
+        if (!item.modelIndex.isValid() || item.modelIndex.data(kIsTopLevelLocation).toBool()) {
+            continue;
+        }
+        if (qvariant_cast<LocationID>(item.modelIndex.data(kLocationId)) != lid) {
+            continue;
+        }
+        if (!inlineRenameEdit_) {
+            inlineRenameEdit_ = new CommonWidgets::CustomMenuLineEdit(this);
+            inlineRenameEdit_->setFont(FontManager::instance().getFont(14, QFont::Normal));
+            inlineRenameEdit_->setStyleSheet(QStringLiteral(
+                "background: transparent; color: rgb(135, 138, 147); border: none; padding: 0;"));
+            inlineRenameEdit_->setFrame(false);
+            inlineRenameEdit_->setMaxLength(80);
+            inlineRenameEdit_->setPlaceholderText(tr("Enter name"));
+            inlineRenameEdit_->installEventFilter(this);
+            inlineRenameEdit_->hide();
+            connect(inlineRenameEdit_, &QLineEdit::returnPressed, this, &ExpandableItemsWidget::commitInlineRename);
+
+            const auto makeButton = [this](const QString &icon) {
+                auto *button = new CommonWidgets::IconButtonWidget(icon, this);
+                button->setFlat(true);
+                button->setStyleSheet(QStringLiteral(
+                    "QPushButton { background: transparent; border: none; padding: 0; }"));
+                button->setUnhoverHoverOpacity(OPACITY_SIXTY, OPACITY_FULL);
+                button->animateOpacityChange(OPACITY_SIXTY);
+                button->setCursor(Qt::PointingHandCursor);
+                button->setFocusPolicy(Qt::NoFocus);
+                const int w = button->width() > 0 ? button->width() : qRound(16 * G_SCALE);
+                const int h = button->height() > 0 ? button->height() : qRound(16 * G_SCALE);
+                button->setFixedSize(w, h);
+                button->hide();
+                return button;
+            };
+            inlineRenameConfirm_ = makeButton(QStringLiteral("preferences/CONFIRM_ICON"));
+            inlineRenameCancel_ = makeButton(QStringLiteral("preferences/UNDO_ICON"));
+            connect(inlineRenameConfirm_, &QPushButton::clicked, this, &ExpandableItemsWidget::commitInlineRename);
+            connect(inlineRenameCancel_, &QPushButton::clicked, this, &ExpandableItemsWidget::cancelInlineRename);
+        }
+
+        inlineEditIndex_ = item.modelIndex;
+        selectedInd_ = item.modelIndex;
+        selectedIndRect_ = item.rc;
+        inlineRenameEdit_->setText(item.modelIndex.data(Qt::DisplayRole).toString());
+        inlineRenameEdit_->show();
+        inlineRenameEdit_->raise();
+        inlineRenameConfirm_->show();
+        inlineRenameConfirm_->raise();
+        inlineRenameCancel_->show();
+        inlineRenameCancel_->raise();
+        updateInlineRenameGeometry();
+        inlineRenameEdit_->setFocus(Qt::OtherFocusReason);
+        inlineRenameEdit_->selectAll();
+        update();
+        return;
+    }
+    cancelInlineRename();
+}
+
+void ExpandableItemsWidget::commitInlineRename()
+{
+    if (!inlineEditIndex_.isValid() || !inlineRenameEdit_) {
+        cancelInlineRename();
+        return;
+    }
+    const QString name = inlineRenameEdit_->text().trimmed();
+    if (name.isEmpty()) {
+        inlineRenameEdit_->setFocus(Qt::OtherFocusReason);
+        return;
+    }
+    if (name != inlineEditIndex_.data(Qt::DisplayRole).toString()) {
+        model_->setData(inlineEditIndex_, name, Qt::DisplayRole);
+    }
+    cancelInlineRename();
+}
+
+void ExpandableItemsWidget::cancelInlineRename()
+{
+    if (inlineRenameEdit_) {
+        inlineRenameEdit_->hide();
+    }
+    if (inlineRenameConfirm_) {
+        inlineRenameConfirm_->hide();
+    }
+    if (inlineRenameCancel_) {
+        inlineRenameCancel_->hide();
+    }
+    inlineEditIndex_ = QPersistentModelIndex();
+    update();
+}
+
+void ExpandableItemsWidget::updateInlineRenameGeometry()
+{
+    if (!inlineEditIndex_.isValid() || !inlineRenameEdit_ || !inlineRenameConfirm_ || !inlineRenameCancel_) {
+        return;
+    }
+    const QVector<ItemRect> items = getItemRects();
+    QRect itemRect;
+    for (const auto &item : items) {
+        if (item.modelIndex == inlineEditIndex_) {
+            itemRect = item.rc;
+            break;
+        }
+    }
+    if (itemRect.isNull()) {
+        cancelInlineRename();
+        return;
+    }
+
+    const int iconW = inlineRenameConfirm_->width();
+    const int rightX = itemRect.right() + 1 - qRound(27 * G_SCALE) - iconW;
+    const int confirmY = itemRect.top() + (itemRect.height() - inlineRenameConfirm_->height()) / 2;
+    inlineRenameConfirm_->move(rightX, confirmY);
+    inlineRenameCancel_->move(rightX - iconW - qRound(LOCATION_ITEM_MARGIN * G_SCALE),
+                              itemRect.top() + (itemRect.height() - inlineRenameCancel_->height()) / 2);
+
+    const int left = itemRect.left() + qRound((2 * LOCATION_ITEM_MARGIN + LOCATION_ITEM_FLAG_WIDTH) * G_SCALE);
+    const int right = inlineRenameCancel_->x() - qRound(8 * G_SCALE);
+    const int height = qMax(qRound(20 * G_SCALE), inlineRenameEdit_->fontMetrics().height() + qRound(2 * G_SCALE));
+    inlineRenameEdit_->setGeometry(left, itemRect.top() + (itemRect.height() - height) / 2,
+                                    qMax(0, right - left), height);
+}
+
+void ExpandableItemsWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateInlineRenameGeometry();
+}
+
+bool ExpandableItemsWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == inlineRenameEdit_ && event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (keyEvent->key() == Qt::Key_Escape) {
+            cancelInlineRename();
+            return true;
+        }
+        if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
+            commitInlineRename();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void ExpandableItemsWidget::leaveEvent(QEvent *event)
 {
+    if (inlineEditIndex_.isValid()) {
+        QWidget::leaveEvent(event);
+        return;
+    }
     if (selectedInd_.isValid()) {
         closeAndClearAllActiveTooltips(selectedInd_);
         // Clear hover state for selected item now that the mouse cursor has left the locations list.
@@ -405,6 +609,9 @@ void ExpandableItemsWidget::onExpandingAnimationFinished()
 
 void ExpandableItemsWidget::resetItemsList()
 {
+    if (inlineRenameEdit_ && inlineRenameEdit_->isVisible()) {
+        cancelInlineRename();
+    }
     stopExpandingAnimation();
     selectedInd_ = QModelIndex();
 

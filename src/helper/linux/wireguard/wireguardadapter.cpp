@@ -43,37 +43,6 @@ bool RunBlockingCommands(const std::vector<CmdEntry> &cmdlist)
     return true;
 }
 
-// Tear down the per-family policy-routing rules previously added by enableRouting.
-// Idempotent: delete loops until `ip rule show` no longer matches our markers.
-void deleteFwmarkRulesForFamily(const char *family, uint32_t routingTable)
-{
-    const std::string match_str = "lookup " + std::to_string(routingTable);
-    const std::string match_str2 = "from all lookup main suppress_prefixlength 0";
-
-    while (true) {
-        std::string output;
-        Utils::executeCommand("ip", {family, "rule", "show"}, &output, false);
-
-        bool bContinue = false;
-        if (output.find(match_str) != std::string::npos) {
-            std::vector<CmdEntry> cmdlist;
-            cmdlist.push_back({"ip", {family, "rule", "delete", "table", std::to_string(routingTable)}});
-            RunBlockingCommands(cmdlist);
-            bContinue = true;
-        }
-        if (output.find(match_str2) != std::string::npos) {
-            std::vector<CmdEntry> cmdlist;
-            cmdlist.push_back({"ip", {family, "rule", "delete", "table", "main", "suppress_prefixlength", "0"}});
-            RunBlockingCommands(cmdlist);
-            bContinue = true;
-        }
-
-        if (!bContinue) {
-            break;
-        }
-    }
-}
-
 }
 
 WireGuardAdapter::WireGuardAdapter(const std::string &name)
@@ -215,98 +184,23 @@ bool WireGuardAdapter::setDnsServers(const std::string &addressList, const std::
 
 bool WireGuardAdapter::enableRouting(const std::vector<std::string> &allowedIps, uint32_t fwmark, uint32_t routingTable)
 {
+    // Linux policy routing is owned by RoutesManager (protocol-agnostic 1..=3 hop tables +
+    // fwmarks). WireGuard only sets its socket fwmark and interface address; do not install the
+    // old per-adapter default routes/rules here, or multi-hop chains and other protocols would
+    // fight over policy tables and main's default route.
     allowedIps_ = allowedIps;
     routingTable_ = routingTable;
-
-    spdlog::debug("WireGuardAdapter::enableRouting: allowedIps=[{}], fwmark={}, routingTable={}",
-                  boost::algorithm::join(allowedIps, ", "), fwmark, routingTable);
-
-    std::vector<CmdEntry> cmdlist;
-    for (const auto &ip : allowedIps) {
-        types::IpAddressRange r(ip);
-        if (!r.isValid()) {
-            // process_command::configureWireGuard already validates AllowedIPs; this is defence in depth.
-            spdlog::warn("WireGuardAdapter::enableRouting: invalid AllowedIP \"{}\", skipping", ip);
-            continue;
-        }
-
-        const char *family = r.isV6() ? "-6" : "-4";
-        const std::string canonical = r.toString();
-        // The fwmark is fixed (matches the kill-switch firewall and the WG socket mark); only the
-        // routing-table id may vary. The `not fwmark` rule selects the table for unmarked packets.
-        const std::string fwmarkStr = std::to_string(fwmark);
-        const std::string tableStr = std::to_string(routingTable);
-
-        if (r.prefixLength() == 0) {
-            if (r.isV4()) {
-                has_default_route_v4_ = true;
-            } else {
-                has_default_route_v6_ = true;
-            }
-
-            spdlog::debug("WireGuardAdapter::enableRouting: \"{}\" -> default-route bypass via fwmark {} table {}",
-                          canonical, fwmark, routingTable);
-
-            cmdlist.push_back({"ip", {family, "route", "add", canonical, "dev", getName(), "table", tableStr}});
-            cmdlist.push_back({"ip", {family, "rule", "add", "not", "fwmark", fwmarkStr, "table", tableStr}});
-            cmdlist.push_back({"ip", {family, "rule", "add", "table", "main", "suppress_prefixlength", "0"}});
-
-            if (!RunBlockingCommands(cmdlist)) {
-                return false;
-            }
-            cmdlist.clear();
-        } else {
-            // Non-default prefix: install a direct route on the WG device only if the
-            // kernel doesn't already have one matching this destination.
-            std::string output;
-            Utils::executeCommand("ip", {family, "route", "show", "dev", getName(), "match", canonical}, &output, false);
-            if (output.empty()) {
-                spdlog::debug("WireGuardAdapter::enableRouting: \"{}\" -> direct route on {} (no kernel match)",
-                              canonical, getName());
-                cmdlist.push_back({"ip", {family, "route", "add", canonical, "dev", getName()}});
-            } else {
-                spdlog::debug("WireGuardAdapter::enableRouting: \"{}\" -> skip direct route, kernel already has: {}",
-                              canonical, output);
-            }
-        }
-    }
-
-    if (!RunBlockingCommands(cmdlist)) {
-        return false;
-    }
-
-    // One firewall-rule pass at the end: emits a single nftables inet transaction blocking
-    // whichever families ended up with a default route.
-    if (has_default_route_v4_ || has_default_route_v6_) {
-        if (!addFirewallRules(fwmark)) {
-            return false;
-        }
-    }
-
+    has_default_route_v4_ = false;
+    has_default_route_v6_ = false;
+    spdlog::debug("WireGuardAdapter::enableRouting delegated to RoutesManager (fwmark={}, table={})", fwmark, routingTable);
     return true;
 }
 
 bool WireGuardAdapter::disableRouting()
 {
-    if (allowedIps_.empty() && routingTable_ == 0)
-    {
-        return true;
-    }
-
-    if (has_default_route_v4_) {
-        WS_DEBUG_TRACE_SCOPE("WireGuardAdapter::disableRouting v4 rules");
-        deleteFwmarkRulesForFamily("-4", routingTable_);
-    }
-    if (has_default_route_v6_) {
-        WS_DEBUG_TRACE_SCOPE("WireGuardAdapter::disableRouting v6 rules");
-        deleteFwmarkRulesForFamily("-6", routingTable_);
-    }
-
-    {
-        WS_DEBUG_TRACE_SCOPE("WireGuardAdapter::removeFirewallRules");
-        removeFirewallRules();
-    }
-
+    // RoutesManager clears policy rules/tables and MSS chains on disconnect/partial rebuild.
+    allowedIps_.clear();
+    routingTable_ = 0;
     return true;
 }
 

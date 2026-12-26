@@ -3,6 +3,7 @@
 #include "engine/connectionmanager/connectrequest.h"
 #include "engine/connectionmanager/connectors/openvpn/openvpnconnection.h"
 #include "engine/wireguardconfig/getwireguardconfig.h"
+#include "utils/log/categories.h"
 #include "utils/ws_assert.h"
 
 #ifdef Q_OS_WIN
@@ -15,6 +16,7 @@
 #elif defined Q_OS_LINUX
     #include "engine/connectionmanager/connectors/ikev2/ikev2connection_linux.h"
     #include "engine/connectionmanager/connectors/wireguard/wireguardconnection_posix.h"
+    #include "engine/connectionmanager/connectors/xray/xrayconnection.h"
 #endif
 
 IConnection *ConnectionFactory::createConnection(types::Protocol protocol, QObject *parent, const ConnectRequest &request)
@@ -23,6 +25,15 @@ IConnection *ConnectionFactory::createConnection(types::Protocol protocol, QObje
         return new WireGuardConnection(parent, helper_, protocol, request.wireGuard);
     } else if (protocol.isOpenVpnProtocol()) {
         return new OpenVPNConnection(parent, helper_, protocol, request.openVpn);
+    } else if (protocol.isXrayProtocol()) {
+#ifdef Q_OS_LINUX
+        return new XrayConnection(parent, helper_, protocol);
+#else
+        Q_UNUSED(parent);
+        Q_UNUSED(request);
+        qCWarning(LOG_CONNECTION) << "Xray connections are only supported on Linux";
+        return nullptr;
+#endif
     } else if (protocol.isIkev2Protocol()) {
 #ifdef Q_OS_WIN
         return new IKEv2Connection_win(parent, helper_, protocol, request.ikev2);
@@ -80,6 +91,9 @@ void ConnectionFactory::finishActiveConnections(Helper *helper)
     helper->executeTaskKill(kTargetStunnel);
     helper->executeTaskKill(kTargetWStunnel);
     helper->stopWireGuard();
+#ifdef Q_OS_LINUX
+    helper->stopXray();
+#endif
 #ifdef Q_OS_MACOS
     IKEv2Connection_mac::closeAppActiveConnection();
 #endif

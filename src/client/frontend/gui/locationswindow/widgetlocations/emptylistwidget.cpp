@@ -35,8 +35,9 @@ void EmptyListWidget::setButton(const QString &buttonText)
     if (buttonText.isEmpty()) {
         delete button_;
         button_ = nullptr;
+    } else if (button_ != nullptr) {
+        button_->setText(buttonText);
     } else {
-        WS_ASSERT(button_ == nullptr);
         button_ = new CommonWidgets::TextButtonWidget(buttonText, this);
         button_->setFont(FontDescr(15, QFont::DemiBold));
         connect(button_, &CommonWidgets::TextButtonWidget::clicked, [this]() {
@@ -44,6 +45,7 @@ void EmptyListWidget::setButton(const QString &buttonText)
         });
         button_->show();
     }
+    updateButtonPos();
     update();
 }
 

@@ -14,6 +14,8 @@ class WireGuardConnectionImpl
 public:
     explicit WireGuardConnectionImpl(WireGuardConnection *host);
     void setConfig(const WireGuardConfig &wireGuardConfig);
+    void setAdapterName(const QString &adapterName) { adapterName_ = adapterName; }
+    void setFwmark(uint32_t fwmark) { fwmark_ = fwmark; }
     void connect();
     void configure();
     void disconnect();
@@ -27,6 +29,7 @@ private:
     QString adapterName_;
     WireGuardConfig config_;
     bool isStarted_;
+    uint32_t fwmark_ = 51820;
 };
 
 WireGuardConnectionImpl::WireGuardConnectionImpl(WireGuardConnection *host)
@@ -46,7 +49,7 @@ void WireGuardConnectionImpl::connect()
     if (!isStarted_) {
         int retry = 0;
 
-        while (!host_->helper_->startWireGuard(config_.haveAmneziawgParam()))
+        while (!host_->helper_->startWireGuard(config_.haveAmneziawgParam(), adapterName_))
         {
             if (retry >= 2)
             {
@@ -67,7 +70,7 @@ void WireGuardConnectionImpl::configure()
     WS_ASSERT(isStarted_);
 
     // Configure the client and the peer.
-    if (!host_->helper_->configureWireGuard(config_)) {
+    if (!host_->helper_->configureWireGuard(config_, adapterName_, fwmark_)) {
         qCCritical(LOG_WIREGUARD) << "Failed to configure WireGuard";
         host_->setError(ConnectError::kTunnelEstablishmentFailure);
     }
@@ -81,7 +84,7 @@ void WireGuardConnectionImpl::disconnect()
 
 bool WireGuardConnectionImpl::getStatus(types::WireGuardStatus *status)
 {
-    return isStarted_ && host_->helper_->getWireGuardStatus(status);
+    return isStarted_ && host_->helper_->getWireGuardStatus(status, adapterName_);
 }
 
 bool WireGuardConnectionImpl::stopWireGuard()
@@ -90,7 +93,7 @@ bool WireGuardConnectionImpl::stopWireGuard()
         return true;
     }
     isStarted_ = false;
-    if (!host_->helper_->stopWireGuard()) {
+    if (!host_->helper_->stopWireGuard(adapterName_)) {
         qCCritical(LOG_WIREGUARD) << "Can't stop WireGuard daemon";
         return false;
     }
@@ -129,6 +132,9 @@ void WireGuardConnection::startConnect()
     stopSignal_.tryAcquire(stopSignal_.available());
 
     pimpl_->setConfig(dialConfig());
+    const QString iface = descr_.adapterName.isEmpty() ? getWireGuardAdapterName() : descr_.adapterName;
+    pimpl_->setAdapterName(iface);
+    pimpl_->setFwmark(descr_.fwmark != 0 ? descr_.fwmark : 51820u);
 
     adapterGatewayInfo_.clear();
     adapterGatewayInfo_.setAdapterName(pimpl_->getAdapterName());
